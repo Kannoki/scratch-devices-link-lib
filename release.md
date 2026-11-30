@@ -1,5 +1,19 @@
 # Future Academy — Release Notes
 
+## Version 2.1.24-beta.1
+
+Windows local hardware link server for [Windify Block](https://stem.windify.edu.vn/).
+
+### Features
+
+- Support for the classic ESP32 (NodeMCU / Dev Module) alongside the ESP32-S3.
+  - A new ESP chip registry maps USB interfaces to the Espressif chip family behind them, so the server can tell a native-USB (OTG) board apart from a classic ESP32 sitting behind a USB-to-UART bridge (CP2102 / CH340 / CH343 / CH9102).
+  - Scanning now reports the detected chip family per peripheral (`espChip`, `espChipId`, `espNativeUsb`, `espUartBridge`), and bridge-backed boards are flagged so an ESP board is recognisable even when the bridge cannot identify the chip itself.
+  - The `esptool` chip target is resolved from the device configuration first and the board FQBN second, so a classic ESP32 is never flashed with an `esp32s3` target — which would leave the bootloader unusable.
+  - A client that only sends a chip name still gets a usable board target, because the FQBN is derived from it when none is supplied.
+  - Port re-resolution after a flash now ranks USB-to-UART bridges ahead of Espressif native-USB ports when flashing a classic ESP32, and the other way round for native-USB chips, so a board plugged in alongside the target is never picked up by mistake.
+  - Espressif native-USB interfaces (`303A:1001`, `303A:0002`) now show friendly names instead of being reported as unknown devices.
+
 ## Version 2.1.23-beta.1
 
 Windows local hardware link server for [Windify Block](https://stem.windify.edu.vn/).

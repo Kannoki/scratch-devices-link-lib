@@ -16,6 +16,10 @@ pub fn lookup(pnpid: &str) -> Option<&'static str> {
         "USB\\VID_0403&PID_6010" => Some("USB-SERIAL FTDI"),
         // CP2102
         "USB\\VID_10C4&PID_EA60" => Some("USB-SERIAL CP2102"),
+        // Espressif native USB (USB-Serial-JTAG) — ESP32-S3 / C3 / S2 / C6
+        "USB\\VID_303A&PID_1001" => Some("Espressif USB-Serial-JTAG"),
+        // Espressif native USB (CDC only)
+        "USB\\VID_303A&PID_0002" => Some("Espressif USB CDC"),
         _ => None,
     }
 }

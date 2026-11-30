@@ -157,6 +157,28 @@ impl Esp32 {
             .to_string()
     }
 
+    /// The `esptool --chip` target for this flash.
+    ///
+    /// Resolution order:
+    /// 1. An explicit `chip` in the payload (or `espChip` in the config).
+    /// 2. The chip implied by the payload's `fqbn`.
+    /// 3. The ESP32-S3 default used by the Windify Development Kit.
+    fn chip_name(&self) -> String {
+        for key in ["chip", "espChip"] {
+            if let Some(name) = self.config.get(key).and_then(|v| v.as_str()) {
+                if let Some(chip) = crate::esp_chip::EspChip::from_esptool_name(name) {
+                    return chip.esptool_name().to_string();
+                }
+            }
+        }
+        if let Some(fqbn) = self.config.get("fqbn").and_then(|v| v.as_str()) {
+            if let Some(chip) = crate::esp_chip::chip_from_fqbn(fqbn) {
+                return chip.esptool_name().to_string();
+            }
+        }
+        self.cfg_str("chip", "esp32s3")
+    }
+
     fn cfg_u64(&self, key: &str, default: u64) -> u64 {
         self.config
             .get(key)
@@ -176,7 +198,7 @@ impl Esp32 {
     fn build_args(&self, files: &[PathBuf; 3]) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec![
             "--chip".into(),
-            self.cfg_str("chip", "esp32s3").into(),
+            self.chip_name().into(),
             "--port".into(),
             self.peripheral_path.clone().into(),
             "--baud".into(),

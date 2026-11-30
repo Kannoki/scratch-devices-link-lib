@@ -70,7 +70,7 @@ impl Arduino {
         let firmware_dir = tools_path.join("..").join("firmwares").join("arduino");
 
         // Resolve per-platform fqbn object → string.
-        let fqbn = match config.get("fqbn") {
+        let mut fqbn = match config.get("fqbn") {
             Some(Value::Object(map)) => map
                 .get(node_platform_key())
                 .and_then(|v| v.as_str())
@@ -79,6 +79,15 @@ impl Arduino {
             Some(Value::String(s)) => s.clone(),
             _ => String::new(),
         };
+        // Fallback: a client that only sends the chip name (e.g. a device
+        // configured with `espChip: 'esp32'`) still gets a usable board target.
+        if fqbn.is_empty() {
+            if let Some(chip_name) = config.get("espChip").and_then(|v| v.as_str()) {
+                if let Some(chip) = crate::esp_chip::EspChip::from_esptool_name(chip_name) {
+                    fqbn = format!("esp32:esp32:{}", chip.arduino_board_id());
+                }
+            }
+        }
         // Write the resolved string back so the rest of the logic sees a string.
         if let Some(obj) = config.as_object_mut() {
             obj.insert("fqbn".to_string(), Value::String(fqbn.clone()));
@@ -1726,6 +1735,32 @@ impl Arduino {
             && (fqbn.contains("USBMode=hwcdc") || fqbn.contains("CDCOnBoot=cdc"))
     }
 
+    /// The ESP chip family this upload targets.
+    ///
+    /// Resolution order:
+    /// 1. An explicit `espChip` in the device config (e.g. `esp32`, `esp32s3`).
+    /// 2. The chip implied by the Arduino FQBN.
+    ///
+    /// This drives the `esptool --chip` argument, so a classic ESP32 board is
+    /// never flashed with an `esp32s3` chip target.
+    fn esp_chip(&self) -> Option<crate::esp_chip::EspChip> {
+        if let Some(name) = self.config.get("espChip").and_then(|v| v.as_str()) {
+            if let Some(chip) = crate::esp_chip::EspChip::from_esptool_name(name) {
+                return Some(chip);
+            }
+        }
+        crate::esp_chip::chip_from_fqbn(&self.fqbn)
+    }
+
+    /// The `esptool --chip` name for this upload, falling back to the
+    /// configured value and finally to the ESP32-S3 default used by the
+    /// Windify Development Kit.
+    fn esp_chip_name(&self) -> String {
+        self.esp_chip()
+            .map(|c| c.esptool_name().to_string())
+            .unwrap_or_else(|| self.cfg_str("espChip", "esp32s3"))
+    }
+
     /// True when the port is the ESP32-S3 native USB (OTG) interface, or `None`
     /// when the port is not currently enumerated.
     ///
@@ -1740,6 +1775,18 @@ impl Arduino {
             .iter()
             .find(|device| device.path == path)
             .map(serial::is_esp32s3_otg_device)
+    }
+
+    /// True when this upload targets a chip that enumerates over native USB
+    /// (USB-Serial-JTAG / OTG) rather than through a USB-to-UART bridge.
+    ///
+    /// Native-USB boards re-enumerate on reset, so the COM port may change
+    /// after flashing and must be re-resolved. Classic ESP32 boards behind a
+    /// CP2102/CH340 bridge keep the same COM number.
+    fn chip_uses_native_usb(&self) -> bool {
+        self.esp_chip()
+            .map(crate::esp_chip::has_native_usb)
+            .unwrap_or(false)
     }
 
     fn allowed_esp_vids(&self) -> Vec<String> {
@@ -1806,7 +1853,12 @@ impl Arduino {
         if matching.is_empty() {
             return None;
         }
-        Self::rank_ports(&mut matching, &allowed, pref_com);
+        Self::rank_ports(
+            &mut matching,
+            &allowed,
+            pref_com,
+            self.chip_uses_native_usb(),
+        );
         Some(matching[0].0.clone())
     }
 
@@ -1864,16 +1916,41 @@ impl Arduino {
         if candidates.is_empty() {
             return None;
         }
-        Self::rank_ports(&mut candidates, &allowed, current_com);
+        Self::rank_ports(
+            &mut candidates,
+            &allowed,
+            current_com,
+            self.chip_uses_native_usb(),
+        );
         Some(candidates[0].0.clone())
     }
 
-    fn rank_ports(ports: &mut [(String, String)], allowed: &[String], pref_com: i64) {
+    /// Rank candidate ports for a re-resolved ESP upload.
+    ///
+    /// Native-USB chips (ESP32-S3 / C3 / S2 / C6) enumerate directly under the
+    /// Espressif vendor id `303A`, so those ports are preferred. Classic ESP32
+    /// boards sit behind a CP2102 (`10C4`) / CH340 (`1A86`) bridge and must not
+    /// be confused with an Espressif OTG port that happens to be plugged in at
+    /// the same time.
+    fn rank_ports(
+        ports: &mut [(String, String)],
+        allowed: &[String],
+        pref_com: i64,
+        prefer_native_usb: bool,
+    ) {
         let vid_rank = |vid: &str| -> i64 {
             if vid == "303A" {
-                4
+                if prefer_native_usb {
+                    4
+                } else {
+                    2
+                }
             } else if vid == "10C4" || vid == "1A86" {
-                3
+                if prefer_native_usb {
+                    3
+                } else {
+                    4
+                }
             } else if allowed.iter().any(|a| a == vid) {
                 2
             } else {
@@ -1899,7 +1976,7 @@ impl Arduino {
     /// Port of `_clearEsp32FirmwareBeforeUpload` (with low-baud retry).
     fn clear_esp32_firmware_before_upload(&self, sendstd: &mut SendStd) -> Result<(), String> {
         let esptool = self.resolve_esp32_esptool_path();
-        let chip = self.cfg_str("espChip", "esp32s3");
+        let chip = self.esp_chip_name();
         let before = self.cfg_str("espBefore", "default_reset");
         let after = self.cfg_str("espAfter", "hard_reset");
         let low_baud: u64 = 115200;
@@ -2261,6 +2338,68 @@ mod tests {
         assert!(arduino.has_header_in_known_libraries("BundledSensor.h"));
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classic_esp32_target_resolves_the_esp32_chip() {
+        let root = std::env::temp_dir().join(format!("arduino-chip-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+
+        // A classic ESP32 board (NodeMCU / Dev Module) must never be flashed
+        // with an `esp32s3` chip target.
+        let classic = Arduino::new(
+            "COM6",
+            json!({"fqbn": "esp32:esp32:esp32", "espChip": "esp32"}),
+            &user_data,
+            &tools,
+        );
+        assert_eq!(classic.esp_chip_name(), "esp32");
+        assert!(!classic.chip_uses_native_usb());
+
+        // The chip is implied by the FQBN even without an explicit espChip.
+        let from_fqbn = Arduino::new(
+            "COM6",
+            json!({"fqbn": "esp32:esp32:esp32"}),
+            &user_data,
+            &tools,
+        );
+        assert_eq!(from_fqbn.esp_chip_name(), "esp32");
+
+        // The S3 keeps its native USB and its chip target.
+        let s3 = Arduino::new(
+            "COM6",
+            json!({"fqbn": "esp32:esp32:esp32s3"}),
+            &user_data,
+            &tools,
+        );
+        assert_eq!(s3.esp_chip_name(), "esp32s3");
+        assert!(s3.chip_uses_native_usb());
+
+        // An explicit espChip overrides the FQBN.
+        let overridden = Arduino::new(
+            "COM6",
+            json!({"fqbn": "esp32:esp32:esp32s3", "espChip": "esp32"}),
+            &user_data,
+            &tools,
+        );
+        assert_eq!(overridden.esp_chip_name(), "esp32");
+        assert!(!overridden.chip_uses_native_usb());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn classic_esp32_fqbn_is_derived_from_the_chip_name() {
+        let root = std::env::temp_dir().join(format!("arduino-fqbn-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+
+        // A client that only sends the chip name still gets a usable board.
+        let arduino = Arduino::new("COM6", json!({"espChip": "esp32"}), &user_data, &tools);
+        assert_eq!(arduino.fqbn, "esp32:esp32:esp32");
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
