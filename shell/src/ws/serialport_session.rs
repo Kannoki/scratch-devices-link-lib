@@ -470,16 +470,6 @@ impl SerialportSession {
         if let (Some(v), Some(p)) = (&vendor_id, &product_id) {
             suffix.push(format!("VID:{}/PID:{}", v, p));
         }
-        // Append the detected ESP chip family so the GUI can tell an ESP32-S3
-        // (native USB) apart from a classic ESP32 behind a UART bridge.
-        let chip = Self::detect_esp_chip(device);
-        if let Some(chip) = chip {
-            suffix.push(chip.display_name().to_string());
-        } else if Self::is_esp_uart_bridge(device) {
-            // A USB-to-UART bridge is chip-agnostic, but it is still a strong
-            // hint that an ESP board is plugged in, so surface it to the GUI.
-            suffix.push("ESP (UART bridge)".to_string());
-        }
         let display_name = if suffix.is_empty() {
             name.to_string()
         } else {
@@ -495,33 +485,7 @@ impl SerialportSession {
             "manufacturer": device.manufacturer,
             "serialNumber": device.serial_number,
             "friendlyName": device.friendly_name,
-            "espChip": chip.map(|c| c.display_name()),
-            "espChipId": chip.map(|c| c.esptool_name()),
-            "espNativeUsb": chip.map(crate::esp_chip::has_native_usb),
-            "espUartBridge": Self::is_esp_uart_bridge(device),
         })
-    }
-
-    /// Detect the ESP chip family behind a serial device.
-    ///
-    /// Native-USB (Espressif OTG) interfaces identify their chip directly from
-    /// the VID/PID. USB-to-UART bridges are chip-agnostic, so they are reported
-    /// as `None` here and resolved from the configured FQBN at flash time.
-    fn detect_esp_chip(device: &DeviceInfo) -> Option<crate::esp_chip::EspChip> {
-        let vid = device.vendor_id.clone().unwrap_or_default();
-        let pid = device.product_id.clone().unwrap_or_default();
-        // A USB-to-UART bridge is chip-agnostic (a CP2102 could be on an S3, an
-        // S2 or a classic ESP32), so it resolves to `None` here and the chip is
-        // refined later from the configured FQBN at flash time.
-        crate::esp_chip::native_usb_chip(&vid, &pid)
-    }
-
-    /// True when the device sits behind a USB-to-UART bridge commonly found on
-    /// ESP32 dev boards (CP2102 / CH340 / CH343 / CH9102 / FTDI).
-    fn is_esp_uart_bridge(device: &DeviceInfo) -> bool {
-        let vid = device.vendor_id.clone().unwrap_or_default();
-        let pid = device.product_id.clone().unwrap_or_default();
-        crate::esp_chip::is_esp_uart_bridge(&vid, &pid)
     }
 
     // ── connect / disconnect ─────────────────────────────────────────────
@@ -1728,62 +1692,4 @@ fn make_sendstd(out: UnboundedSender<String>) -> impl FnMut(&str, Option<f64>) +
 fn _link_unused() {
     let _ = paths::resolve_runtime_base_dir;
     let _ = is_truthy;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn device(vid: &str, pid: &str) -> DeviceInfo {
-        DeviceInfo {
-            path: "COM6".to_string(),
-            vendor_id: Some(vid.to_string()),
-            product_id: Some(pid.to_string()),
-            manufacturer: Some("Espressif".to_string()),
-            serial_number: None,
-            friendly_name: None,
-        }
-    }
-
-    #[test]
-    fn native_usb_board_reports_its_chip() {
-        let payload = SerialportSession::build_discovery_payload(
-            &device("303A", "1001"),
-            "USB\\VID_303A&PID_1001",
-            "USB-Serial-JTAG (COM6)",
-        );
-        assert_eq!(payload["espChip"], json!("ESP32-S3"));
-        assert_eq!(payload["espChipId"], json!("esp32s3"));
-        assert_eq!(payload["espNativeUsb"], json!(true));
-        assert_eq!(payload["espUartBridge"], json!(false));
-    }
-
-    #[test]
-    fn uart_bridge_board_reports_bridge_but_unknown_chip() {
-        let payload = SerialportSession::build_discovery_payload(
-            &device("10C4", "EA60"),
-            "USB\\VID_10C4&PID_EA60",
-            "USB-SERIAL CP2102 (COM6)",
-        );
-        // The bridge does not identify the chip — it is refined from the FQBN.
-        assert_eq!(payload["espChip"], Value::Null);
-        assert_eq!(payload["espChipId"], Value::Null);
-        assert_eq!(payload["espNativeUsb"], Value::Null);
-        assert_eq!(payload["espUartBridge"], json!(true));
-        assert!(payload["name"]
-            .as_str()
-            .unwrap()
-            .contains("ESP (UART bridge)"));
-    }
-
-    #[test]
-    fn unrelated_board_is_not_flagged_as_esp() {
-        let payload = SerialportSession::build_discovery_payload(
-            &device("0403", "6001"),
-            "USB\\VID_0403&PID_6001",
-            "USB-SERIAL FTDI (COM6)",
-        );
-        assert_eq!(payload["espChip"], Value::Null);
-        assert_eq!(payload["espUartBridge"], json!(true));
-    }
 }

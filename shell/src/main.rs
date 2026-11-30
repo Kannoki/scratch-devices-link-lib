@@ -11,7 +11,6 @@
 mod ansi;
 mod autostart;
 mod download;
-mod esp_chip;
 mod instance;
 mod library_sync;
 mod notification;
