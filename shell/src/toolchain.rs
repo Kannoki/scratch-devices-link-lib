@@ -281,6 +281,14 @@ struct ArduinoDirectories<'a> {
 /// misinterpret drive-letter colons, backslashes, spaces, and non-ASCII user
 /// names. Process arguments continue to use native `Path`/`OsStr` values.
 pub fn write_arduino_config(config_path: &Path, arduino_dir: &Path) -> Result<(), String> {
+    write_arduino_config_with_user_dir(config_path, arduino_dir, arduino_dir)
+}
+
+pub fn write_arduino_config_with_user_dir(
+    config_path: &Path,
+    arduino_dir: &Path,
+    user_dir: &Path,
+) -> Result<(), String> {
     let staging = arduino_dir.join("staging");
     fs::create_dir_all(&staging)
         .map_err(|error| format!("create Arduino staging directory: {error}"))?;
@@ -298,6 +306,9 @@ pub fn write_arduino_config(config_path: &Path, arduino_dir: &Path) -> Result<()
     let downloads = staging
         .to_str()
         .ok_or_else(|| format!("staging path is not valid Unicode: {}", staging.display()))?;
+    let user = user_dir
+        .to_str()
+        .ok_or_else(|| format!("Arduino user path is not valid Unicode: {}", user_dir.display()))?;
     let config = ArduinoConfig {
         board_manager: BoardManager {
             additional_urls: BOARD_MANAGER_URLS,
@@ -305,7 +316,7 @@ pub fn write_arduino_config(config_path: &Path, arduino_dir: &Path) -> Result<()
         directories: ArduinoDirectories {
             data,
             downloads,
-            user: data,
+            user,
         },
     };
     let yaml = serde_yaml::to_string(&config)

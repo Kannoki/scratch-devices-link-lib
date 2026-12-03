@@ -16,6 +16,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::job::{Job, ProgressEvent};
 
+mod classic_hid;
+
 /// Input payload sent by the client.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CompilePayload {
@@ -128,6 +130,11 @@ pub async fn run_compile(
 
     // Extract main sketch & extra files.
     let raw_main = payload.main.unwrap_or_default();
+    let classic_hid = classic_hid::profile_for_sketch(
+        &raw_main,
+        &fqbn,
+        Path::new("/opt/windify/esp32-classic-hid-3.1.3"),
+    )?;
     let (cleaned_main, extracted_extra) = extract_windify_extra_files(&raw_main);
 
     let mut all_files = extracted_extra;
@@ -201,11 +208,20 @@ pub async fn run_compile(
         "--verbose".into(),
         "--build-path".into(),
         build_dir.as_os_str().to_owned(),
-        "--build-cache-path".into(),
-        cache_dir.as_os_str().to_owned(),
     ];
+    if classic_hid.is_none() {
+        args.extend([
+            OsString::from("--build-cache-path"),
+            cache_dir.as_os_str().to_owned(),
+        ]);
+    }
 
-    if let Some(ref cfg_file) = config.arduino_config_file {
+    if let Some(profile) = classic_hid {
+        args.push("--config-file".into());
+        args.push(profile.config.into_os_string());
+        args.push("--build-property".into());
+        args.push(profile.sdk_property);
+    } else if let Some(ref cfg_file) = config.arduino_config_file {
         if cfg_file.exists() {
             args.push("--config-file".into());
             args.push(cfg_file.as_os_str().to_owned());
@@ -486,13 +502,24 @@ fn collect_and_save_artifacts(
         "avr".to_string()
     };
 
+    let flash_size = if lower_fqbn.split(':').take(3).eq(["esp32", "esp32", "esp32"]) {
+        let size = fqbn
+            .split(':')
+            .nth(3)
+            .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("FlashSize=")))
+            .unwrap_or("4M");
+        format!("{}B", size)
+    } else {
+        "16MB".to_string()
+    };
+
     Ok(FlashManifest {
         target: if is_esp32 { "esp32".into() } else { "avr".into() },
         fqbn: fqbn.to_string(),
         chip,
         flash_mode: "dio".into(),
         flash_freq: "80m".into(),
-        flash_size: "16MB".into(),
+        flash_size,
         parts,
     })
 }

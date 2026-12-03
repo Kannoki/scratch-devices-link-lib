@@ -251,7 +251,12 @@ impl SerialportSession {
                 self.session.send_response(&id, Value::Null, Value::Null);
             }
             "upload" => {
-                self.upload(&params).await;
+                let profile = params.get("config").and_then(|config| config.get("libraryProfile"));
+                if profile.is_some_and(|value| value.as_str() != Some(paths::SRC_KIT_LIBRARY_PROFILE)) {
+                    self.send_upload_error("Unsupported Arduino library profile");
+                } else {
+                    self.upload(&params).await;
+                }
                 self.session.send_response(&id, Value::Null, Value::Null);
             }
             "uploadFirmware" => {
@@ -286,6 +291,16 @@ impl SerialportSession {
             "checkLibraries" => {
                 let result = self.check_libraries(&params);
                 self.session.send_response(&id, result, Value::Null);
+            }
+            "getLibraryProfiles" => {
+                self.session.send_response(&id, json!({"profiles": [paths::SRC_KIT_LIBRARY_PROFILE]}), Value::Null);
+            }
+            "checkProfileLibraries" | "syncProfileLibraries" => {
+                let result = self.profile_libraries(method, &params).await;
+                match result {
+                    Ok(value) => self.session.send_response(&id, value, Value::Null),
+                    Err(error) => self.session.send_response(&id, Value::Null, json!(error)),
+                }
             }
             "pingMe" => {
                 self.session
@@ -350,6 +365,25 @@ impl SerialportSession {
     fn check_libraries(&self, params: &Value) -> Value {
         let root = paths::synced_libraries_path(&self.user_data_path);
         crate::library_sync::check_libraries(&root, params)
+    }
+
+    async fn profile_libraries(&self, method: &str, params: &Value) -> Result<Value, String> {
+        if params.get("profile").and_then(Value::as_str) != Some(paths::SRC_KIT_LIBRARY_PROFILE) {
+            return Err("Unsupported Arduino library profile".to_string());
+        }
+        let root = paths::src_kit_arduino_path(&self.user_data_path).join("libraries");
+        if method == "checkProfileLibraries" {
+            return Ok(crate::library_sync::check_exact_libraries(&root, params));
+        }
+        let libraries = params
+            .get("libraries")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or_else(|| "syncProfileLibraries: missing 'libraries' field".to_string())?;
+        let summary = tokio::task::spawn_blocking(move || crate::library_sync::sync_libraries(&root, &libraries))
+            .await
+            .map_err(|error| format!("syncProfileLibraries task failed: {error}"))??;
+        serde_json::to_value(summary).map_err(|error| error.to_string())
     }
 
     // ── discover ─────────────────────────────────────────────────────────

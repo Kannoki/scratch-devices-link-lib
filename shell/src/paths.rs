@@ -171,6 +171,12 @@ pub fn synced_libraries_path(user_data_path: &Path) -> PathBuf {
     user_data_path.join("arduino").join("web-libraries")
 }
 
+pub const SRC_KIT_LIBRARY_PROFILE: &str = "windifySRCKit";
+
+pub fn src_kit_arduino_path(user_data_path: &Path) -> PathBuf {
+    user_data_path.join("arduino-profiles").join(SRC_KIT_LIBRARY_PROFILE)
+}
+
 /// Read installer registry values (Windows only). Port of `readInstallRegistry`.
 #[cfg(windows)]
 pub fn read_install_registry() -> Option<(Option<String>, Option<String>)> {

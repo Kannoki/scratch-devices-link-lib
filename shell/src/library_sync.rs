@@ -242,6 +242,18 @@ fn is_version_up_to_date(installed: &str, expected: &str) -> bool {
 /// Returns:
 /// `{ "present": [...], "missing": [...], "outdated": [...], "installedVersions": { ... } }`
 pub fn check_libraries(root: &Path, params: &Value) -> Value {
+    check_libraries_with_version_policy(root, params, is_version_up_to_date)
+}
+
+pub fn check_exact_libraries(root: &Path, params: &Value) -> Value {
+    check_libraries_with_version_policy(root, params, |actual, expected| actual == expected)
+}
+
+fn check_libraries_with_version_policy(
+    root: &Path,
+    params: &Value,
+    matches_version: fn(&str, &str) -> bool,
+) -> Value {
     let mut names_set = std::collections::BTreeSet::new();
     let mut expected_versions = std::collections::BTreeMap::new();
 
@@ -318,7 +330,7 @@ pub fn check_libraries(root: &Path, params: &Value) -> Value {
 
         if let Some(expected_ver) = expected_versions.get(&name) {
             match installed_ver {
-                Some(ref actual) if is_version_up_to_date(actual, expected_ver) => {
+                Some(ref actual) if matches_version(actual, expected_ver) => {
                     present.push(name);
                 }
                 _ => {
@@ -346,11 +358,24 @@ pub fn check_libraries(root: &Path, params: &Value) -> Value {
 /// Each supplied library replaces its previous version completely (removing
 /// stale files), while libraries omitted from this request are preserved.
 pub fn sync_libraries(root: &Path, libraries: &Map<String, Value>) -> Result<SyncSummary, String> {
+    let _lock = acquire_sync_lock(root)?;
+    write_library_snapshot(root, libraries)
+}
+
+/// Keep the selected snapshot stable while Arduino CLI reads its source files.
+pub fn lock_libraries_for_compile(root: &Path, libraries: &Map<String, Value>) -> Result<File, String> {
+    let lock = acquire_sync_lock(root)?;
+    if !libraries.is_empty() {
+        write_library_snapshot(root, libraries)?;
+    }
+    Ok(lock)
+}
+
+fn write_library_snapshot(root: &Path, libraries: &Map<String, Value>) -> Result<SyncSummary, String> {
     if libraries.is_empty() {
         return Err("syncLibraries: 'libraries' must not be empty".to_string());
     }
 
-    let _lock = acquire_sync_lock(root)?;
     let parent = root.parent().unwrap_or_else(|| Path::new("."));
     let stage = parent.join(format!(".web-libraries-{}.stage", Uuid::new_v4().simple()));
     let result = (|| {
@@ -614,6 +639,25 @@ mod tests {
         assert!(!root.join("Adafruit_TCS34725/stale.h").exists());
         assert!(root.join("KeepMe/src/KeepMe.h").exists());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exact_library_checks_use_only_the_selected_profile_and_reject_newer_versions() {
+        let shared = test_root("shared-profile-check");
+        let isolated = test_root("src-kit-profile-check");
+        let older = json!({"Sensor":{"library.properties":"name=Sensor\nversion=1.0.0\n",
+            "src/Sensor.h":"// regular"}});
+        let newer = json!({"Sensor":{"library.properties":"name=Sensor\nversion=2.0.0\n",
+            "src/Sensor.h":"// src kit"}});
+        sync_libraries(&shared, older.as_object().unwrap()).unwrap();
+        let request = json!({"names":["Sensor"],"versions":{"Sensor":"1.0.0"}});
+        assert_eq!(check_exact_libraries(&isolated, &request)["missing"], json!(["Sensor"]));
+        sync_libraries(&isolated, newer.as_object().unwrap()).unwrap();
+        assert_eq!(check_libraries(&isolated, &request)["present"], json!(["Sensor"]));
+        assert_eq!(check_exact_libraries(&isolated, &request)["outdated"], json!(["Sensor"]));
+        assert_eq!(check_exact_libraries(&shared, &request)["present"], json!(["Sensor"]));
+        fs::remove_dir_all(shared).unwrap();
+        fs::remove_dir_all(isolated).unwrap();
     }
 
     #[test]

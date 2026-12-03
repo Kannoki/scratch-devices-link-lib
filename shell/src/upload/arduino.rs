@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::ansi;
 use crate::notification::Notification;
@@ -23,6 +24,9 @@ use crate::upload::limits::{
     WINDIFY_ESP32_16MB_PARTITIONS_CSV,
 };
 use crate::upload::{configure_killable, SendStd, UploadResult};
+
+#[path = "../../../compile-server/src/job/worker/classic_hid.rs"]
+mod classic_hid;
 
 /// Map Rust target_os → the Node `os.platform()` key used in `config.fqbn`.
 fn node_platform_key() -> &'static str {
@@ -44,6 +48,7 @@ pub struct Arduino {
     native_usb: Option<bool>,
     config: Value,
     arduino_path: PathBuf,
+    src_kit_profile: bool,
     synced_libraries_path: PathBuf,
     firmware_dir: PathBuf,
     config_file_path: PathBuf,
@@ -66,7 +71,18 @@ impl Arduino {
         tools_path: &Path,
     ) -> Self {
         let arduino_path = tools_path.join("Arduino");
-        let synced_libraries_path = crate::paths::synced_libraries_path(user_data_path);
+        let src_kit_profile = config.get("libraryProfile").and_then(Value::as_str)
+            == Some(crate::paths::SRC_KIT_LIBRARY_PROFILE);
+        let profile_dir = if src_kit_profile {
+            crate::paths::src_kit_arduino_path(user_data_path)
+        } else {
+            user_data_path.join("arduino")
+        };
+        let synced_libraries_path = if src_kit_profile {
+            profile_dir.join("libraries")
+        } else {
+            crate::paths::synced_libraries_path(user_data_path)
+        };
         let firmware_dir = tools_path.join("..").join("firmwares").join("arduino");
 
         // Resolve per-platform fqbn object → string.
@@ -90,8 +106,17 @@ impl Arduino {
             replaced.split('_').take(3).collect::<Vec<_>>().join("_")
         };
 
-        let config_file_path = user_data_path.join("arduino").join("arduino-cli.yaml");
-        let project_file_path = user_data_path.join("arduino").join(&project_path_name);
+        let project_file_path = if src_kit_profile {
+            let port_key = Sha256::digest(peripheral_path.as_bytes());
+            profile_dir.join(format!("{project_path_name}-{port_key:x}"))
+        } else {
+            profile_dir.join(&project_path_name)
+        };
+        let config_file_path = if src_kit_profile {
+            project_file_path.join("arduino-cli.yaml")
+        } else {
+            profile_dir.join("arduino-cli.yaml")
+        };
         let arduino_cli_path = resolve_tool_binary(tools_path, "Arduino/arduino-cli");
         let code_folder_path = project_file_path.join("code");
         let code_file_path = code_folder_path.join("code.ino");
@@ -103,6 +128,7 @@ impl Arduino {
             native_usb: None,
             config,
             arduino_path,
+            src_kit_profile,
             synced_libraries_path,
             firmware_dir,
             config_file_path,
@@ -115,11 +141,11 @@ impl Arduino {
             abort: Arc::new(AtomicBool::new(false)),
         };
         // Ensure config file exists and has valid directories
-        if !me.config_file_path.exists() {
+        if !src_kit_profile && !me.config_file_path.exists() {
             let _ = crate::toolchain::write_arduino_config(&me.config_file_path, &me.arduino_path);
         }
         let tools_cfg = me.arduino_path.join("arduino-cli.yaml");
-        if !tools_cfg.exists() {
+        if !src_kit_profile && !tools_cfg.exists() {
             let _ = crate::toolchain::write_arduino_config(&tools_cfg, &me.arduino_path);
         }
         me
@@ -736,6 +762,9 @@ impl Arduino {
         // Web-synced libraries are intentional project inputs and override the
         // versions bundled in the downloaded toolchain.
         add(&self.synced_libraries_path, &mut ordered, &mut seen);
+        if self.src_kit_profile {
+            return ordered;
+        }
         add(&self.arduino_path.join("libraries"), &mut ordered, &mut seen);
         if let Some(arr) = self.config.get("libraryOrder").and_then(|v| v.as_array()) {
             for v in arr {
@@ -984,9 +1013,11 @@ impl Arduino {
         sendstd: &mut SendStd,
     ) -> Result<(), String> {
         // Ensure config file paths are correct in both places
-        let _ = crate::toolchain::write_arduino_config(&self.config_file_path, &self.arduino_path);
-        let tools_cfg = self.arduino_path.join("arduino-cli.yaml");
-        let _ = crate::toolchain::write_arduino_config(&tools_cfg, &self.arduino_path);
+        if !self.src_kit_profile {
+            let _ = crate::toolchain::write_arduino_config(&self.config_file_path, &self.arduino_path);
+            let tools_cfg = self.arduino_path.join("arduino-cli.yaml");
+            let _ = crate::toolchain::write_arduino_config(&tools_cfg, &self.arduino_path);
+        }
 
         sendstd(
             &format!(
@@ -1030,22 +1061,54 @@ impl Arduino {
 
     /// Port of `build(code)`. Resolves Success / Aborted, or Err(message).
     pub fn build(&self, code: &str, sendstd: &mut SendStd) -> Result<UploadResult, String> {
+        let (sketch_main, payload_files, bundled_libraries) = Self::parse_upload_sketch_payload(code);
+        let _library_lock = if self.src_kit_profile {
+            let libraries = serde_json::to_value(&bundled_libraries)
+                .map_err(|error| error.to_string())?;
+            let libraries = libraries
+                .as_object()
+                .ok_or_else(|| "Invalid SRC Kit library bundle".to_string())?;
+            Some(crate::library_sync::lock_libraries_for_compile(
+                &self.synced_libraries_path,
+                libraries,
+            )?)
+        } else {
+            None
+        };
+        let classic_hid = if self.src_kit_profile {
+            // Use this profile's config even when the sketch has a legacy profile marker.
+            let sketchbook = self.synced_libraries_path.with_file_name("sketchbook");
+            fs::create_dir_all(&sketchbook).map_err(|error| error.to_string())?;
+            crate::toolchain::write_arduino_config_with_user_dir(
+                &self.config_file_path,
+                &self.arduino_path,
+                &sketchbook,
+            )?;
+            None
+        } else {
+            classic_hid::profile_for_sketch(
+                &sketch_main,
+                &self.fqbn,
+                &self.arduino_path.join("windify-classic-hid-3.1.3"),
+            )?
+        };
+
         if !self.code_folder_path.exists() {
             fs::create_dir_all(&self.code_folder_path).map_err(|e| e.to_string())?;
         }
 
-        crate::library_sync::cleanup_overlapping_libraries_in_paths(
-            &self.synced_libraries_path,
-            &self.arduino_path.join("libraries"),
-        );
-        self.sanitize_toolchain_libraries(sendstd);
-
-        let discovered = self.discover_manual_library_paths();
-        self.ensure_manual_library_compat_headers(&discovered, sendstd);
-
-        let (sketch_main, payload_files, bundled_libraries) = Self::parse_upload_sketch_payload(code);
-        let transformed =
-            self.sanitize_sketch_source(&self.apply_source_transforms(&sketch_main), sendstd);
+        let transformed = if self.src_kit_profile {
+            sketch_main
+        } else {
+            crate::library_sync::cleanup_overlapping_libraries_in_paths(
+                &self.synced_libraries_path,
+                &self.arduino_path.join("libraries"),
+            );
+            self.sanitize_toolchain_libraries(sendstd);
+            let discovered = self.discover_manual_library_paths();
+            self.ensure_manual_library_compat_headers(&discovered, sendstd);
+            self.sanitize_sketch_source(&self.apply_source_transforms(&sketch_main), sendstd)
+        };
         let (main, marker_files) = Self::extract_windify_extra_sketch_files(&transformed);
 
         let mut extra_files = marker_files;
@@ -1081,7 +1144,7 @@ impl Arduino {
 
         // ── Write bundled libraries (from {v:1, libraries} JSON payload) ──
         let mut bundled_libs_dir: Option<PathBuf> = None;
-        if !bundled_libraries.is_empty() {
+        if !self.src_kit_profile && !bundled_libraries.is_empty() {
             let libs_dir = self.code_folder_path.join("libraries");
             fs::create_dir_all(&libs_dir).map_err(|e| e.to_string())?;
             for (lib_name, files) in &bundled_libraries {
@@ -1119,12 +1182,27 @@ impl Arduino {
             "--verbose".into(),
             "--build-path".into(),
             self.build_path.as_os_str().to_owned(),
-            "--build-cache-path".into(),
-            self.build_cache_path.as_os_str().to_owned(),
-            "--config-file".into(),
-            self.config_file_path.as_os_str().to_owned(),
-            self.code_folder_path.as_os_str().to_owned(),
         ];
+        if classic_hid.is_none() {
+            args.extend([
+                OsString::from("--build-cache-path"),
+                self.build_cache_path.as_os_str().to_owned(),
+            ]);
+        }
+        args.extend([
+            "--config-file".into(),
+            classic_hid
+                .as_ref()
+                .map_or(self.config_file_path.as_path(), |profile| {
+                    profile.config.as_path()
+                })
+                .as_os_str()
+                .to_owned(),
+            self.code_folder_path.as_os_str().to_owned(),
+        ]);
+        if let Some(profile) = classic_hid {
+            args.splice(3..3, [OsString::from("--build-property"), profile.sdk_property]);
+        }
 
         // Inject libraries (matches JS splice(3, ...) order, reversed loop).
         let mut extra_libs: Vec<PathBuf> = self.build_compile_library_paths();
@@ -1138,7 +1216,7 @@ impl Arduino {
             );
         }
 
-        if has_at32_markers {
+        if !self.src_kit_profile && has_at32_markers {
             if let Some(ws) = self.get_bundled_at32_ws2812b_library_path() {
                 if !extra_libs.contains(&ws) {
                     extra_libs.insert(0, ws.clone());
@@ -1417,6 +1495,11 @@ impl Arduino {
     ) -> Result<(Option<i32>, String), String> {
         let mut cmd = std::process::Command::new(program);
         cmd.args(args);
+        if self.src_kit_profile && program == self.arduino_cli_path {
+            cmd.env_remove("ARDUINO_DIRECTORIES_USER")
+                .env_remove("ARDUINO_DIRECTORIES_DATA")
+                .env_remove("ARDUINO_DIRECTORIES_DOWNLOADS");
+        }
         if let Some(parent) = program.parent() {
             cmd.current_dir(parent);
         }
@@ -2260,6 +2343,47 @@ mod tests {
         assert!(arduino.has_header_in_known_libraries("WebSensor.h"));
         assert!(arduino.has_header_in_known_libraries("BundledSensor.h"));
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn src_kit_uses_its_own_arduino_libraries_and_build_cache() {
+        let root = std::env::temp_dir().join(format!("src-kit-libraries-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+        let shared = crate::paths::synced_libraries_path(&user_data);
+        let profile = crate::paths::src_kit_arduino_path(&user_data);
+        let scoped = profile.join("libraries");
+        let installed = tools.join("Arduino").join("libraries");
+        let extra = root.join("manual");
+        for dir in [&shared, &scoped, &installed, &extra] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let fqbn = "esp32:esp32:esp32s3";
+        let regular = Arduino::new("COM3", json!({"fqbn": fqbn}), &user_data, &tools);
+        let src_kit = Arduino::new(
+            "COM3",
+            json!({"fqbn": fqbn, "libraryProfile": crate::paths::SRC_KIT_LIBRARY_PROFILE,
+                "libraryOrder": [extra], "library": [installed]}),
+            &user_data,
+            &tools,
+        );
+        assert_eq!(regular.build_compile_library_paths(), vec![shared, installed]);
+        assert_eq!(src_kit.build_compile_library_paths(), vec![scoped]);
+        assert!(src_kit.code_folder_path.starts_with(&profile));
+        assert!(src_kit.build_cache_path.starts_with(&profile));
+        assert_ne!(src_kit.build_cache_path, regular.build_cache_path);
+        assert_ne!(src_kit.config_file_path, regular.config_file_path);
+
+        let sketchbook = profile.join("sketchbook");
+        crate::toolchain::write_arduino_config_with_user_dir(
+            &src_kit.config_file_path, &src_kit.arduino_path, &sketchbook
+        ).unwrap();
+        let config: serde_yaml::Value = serde_yaml::from_str(
+            &fs::read_to_string(&src_kit.config_file_path).unwrap()
+        ).unwrap();
+        assert_eq!(config["directories"]["data"].as_str(), src_kit.arduino_path.to_str());
+        assert_eq!(config["directories"]["user"].as_str(), sketchbook.to_str());
         fs::remove_dir_all(root).unwrap();
     }
 
