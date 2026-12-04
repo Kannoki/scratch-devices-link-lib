@@ -50,14 +50,12 @@ $RemovePaths = @(
     "Arduino\packages\esp32\tools\riscv32-esp-elf-gcc",
     "Arduino\packages\esp32\tools\riscv32-esp-elf-gdb",
     "Arduino\packages\esp32\tools\xtensa-esp-elf-gdb",
-    "Arduino\packages\esp32\tools\xtensa-esp32-elf-gcc",
+    # The classic ESP32 compiler is NOT pruned: the SRC Kit runs on the
+    # ESP32 classic and its toolchain is a shipping target.
     "Arduino\packages\esp32\tools\xtensa-esp32s2-elf-gcc",
     "Arduino\packages\esp32\tools\xtensa-esp32s3-elf-gcc",
-    "Arduino\packages\esp32\tools\esp-x32\2405\xtensa-esp-elf\lib\esp32",
     "Arduino\packages\esp32\tools\esp-x32\2405\xtensa-esp-elf\lib\esp32s2",
-    "Arduino\packages\esp32\tools\esp-x32\2405\lib\gcc\xtensa-esp-elf\13.2.0\esp32",
     "Arduino\packages\esp32\tools\esp-x32\2405\lib\gcc\xtensa-esp-elf\13.2.0\esp32s2",
-    "Arduino\packages\esp32\tools\esp-x32\2405\lib\xtensa_esp32.so",
     "Arduino\packages\esp32\tools\esp-x32\2405\lib\xtensa_esp32s2.so",
     "Arduino\packages\esp32\tools\esp-x32\2405\lib\xtensa_esp8266.so"
 )
@@ -76,12 +74,15 @@ if (Test-Path $avrHardwareRoot) {
     }
 }
 
-# Removable non-S3 ESP32 Arduino libs
+# Removable ESP32 Arduino libs
+#
+# The esp32 folder is NOT pruned: the SRC Kit runs on the ESP32 classic, so
+# the classic libraries are a shipping target.
 $esp32LibsRoot = Join-Path $ToolsRoot "Arduino\packages\esp32\tools\esp32-arduino-libs"
 if (Test-Path $esp32LibsRoot) {
     Get-ChildItem -Path $esp32LibsRoot -Directory | ForEach-Object {
         $verName = $_.Name
-        foreach ($chip in @("esp32", "esp32c3", "esp32c6", "esp32h2", "esp32p4", "esp32s2")) {
+        foreach ($chip in @("esp32c3", "esp32c6", "esp32h2", "esp32p4", "esp32s2")) {
             $chipPath = Join-Path $_.FullName $chip
             if (Test-Path $chipPath) {
                 $RemovePaths += "Arduino\packages\esp32\tools\esp32-arduino-libs\$verName\$chip"
@@ -90,11 +91,11 @@ if (Test-Path $esp32LibsRoot) {
     }
 }
 
-# Non-S3 wrapper binaries in esp-x32
+# Wrapper binaries of the targets that are not shipped
 $binRoot = Join-Path $ToolsRoot "Arduino\packages\esp32\tools\esp-x32\2405\bin"
 if (Test-Path $binRoot) {
     Get-ChildItem -Path $binRoot -File | Where-Object {
-        $_.Name -like "xtensa-esp32-elf-*" -or $_.Name -like "xtensa-esp32s2-elf-*"
+        $_.Name -like "xtensa-esp32s2-elf-*"
     } | ForEach-Object {
         $RemovePaths += "Arduino\packages\esp32\tools\esp-x32\2405\bin\$($_.Name)"
     }

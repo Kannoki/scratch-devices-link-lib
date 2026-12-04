@@ -9,6 +9,16 @@ pub const WINDIFY_ESP32_16MB_APP_BYTES: u64 = 14 * 1024 * 1024;
 /// default_16MB OTA slot size from the ESP32 Arduino core.
 pub const ESP32_DEFAULT_16MB_APP_BYTES: u64 = 6553600;
 
+/// default_8MB OTA slot size from the ESP32 Arduino core.
+///
+/// The SRC Kit ships with an ESP32-WROOM-32E-N8R2, which has 8 MB of flash.
+/// The default partition table for that size leaves 3 342 336 bytes for the
+/// application.
+pub const ESP32_DEFAULT_8MB_APP_BYTES: u64 = 3342336;
+
+/// The SRC Kit runs on the ESP32 classic, so its flash size is 8 MB.
+pub const ESP32_CLASSIC_FLASH_SIZE_MB: u32 = 8;
+
 /// Custom 16 MB partition table (app0 0x10000 size 0xE00000). Verbatim port.
 pub const WINDIFY_ESP32_16MB_PARTITIONS_CSV: &str = "# Name,   Type, SubType, Offset,  Size, Flags
 nvs,      data, nvs,     0x9000,  0x5000,

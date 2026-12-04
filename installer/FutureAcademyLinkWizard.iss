@@ -75,6 +75,7 @@ Source: "..\dist\installer-payload\7za.exe"; DestDir: "{app}"; Flags: ignorevers
 
 ; Tools archive (for post-install extraction)
 Source: "..\dist\installer-payload\tools.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: tools
+Source: "..\dist\installer-payload\classic-hid-profile.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: tools
 
 ; 7za.exe helper for tools extraction
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{tmp}"; DestName: "7za.exe"; Flags: deleteafterinstall; Components: tools

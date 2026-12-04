@@ -5,6 +5,8 @@ pub fn lookup(pnpid: &str) -> Option<&'static str> {
     match pnpid {
         // CH340
         "USB\\VID_1A86&PID_7523" => Some("USB-SERIAL CH340"),
+        // CH341
+        "USB\\VID_1A86&PID_5523" => Some("USB-SERIAL CH341"),
         // CH343
         "USB\\VID_1A86&PID_55D3" => Some("USB-SERIAL CH343"),
         // CH9102

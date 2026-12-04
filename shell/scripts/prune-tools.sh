@@ -83,14 +83,12 @@ REMOVE_PATHS=(
     "Arduino/packages/esp32/tools/riscv32-esp-elf-gcc"
     "Arduino/packages/esp32/tools/riscv32-esp-elf-gdb"
     "Arduino/packages/esp32/tools/xtensa-esp-elf-gdb"
-    "Arduino/packages/esp32/tools/xtensa-esp32-elf-gcc"
+    # The classic ESP32 compiler is NOT pruned: the SRC Kit runs on the
+    # ESP32 classic and its toolchain is a shipping target.
     "Arduino/packages/esp32/tools/xtensa-esp32s2-elf-gcc"
     "Arduino/packages/esp32/tools/xtensa-esp32s3-elf-gcc"
-    "Arduino/packages/esp32/tools/esp-x32/2405/xtensa-esp-elf/lib/esp32"
     "Arduino/packages/esp32/tools/esp-x32/2405/xtensa-esp-elf/lib/esp32s2"
-    "Arduino/packages/esp32/tools/esp-x32/2405/lib/gcc/xtensa-esp-elf/13.2.0/esp32"
     "Arduino/packages/esp32/tools/esp-x32/2405/lib/gcc/xtensa-esp-elf/13.2.0/esp32s2"
-    "Arduino/packages/esp32/tools/esp-x32/2405/lib/xtensa_esp32.so"
     "Arduino/packages/esp32/tools/esp-x32/2405/lib/xtensa_esp32s2.so"
     "Arduino/packages/esp32/tools/esp-x32/2405/lib/xtensa_esp8266.so"
 )
@@ -108,9 +106,12 @@ if [[ -d "$TOOLS_ROOT/Arduino/packages/arduino/hardware/avr" ]]; then
 fi
 
 # Find removable ESP32 lib targets
+#
+# The esp32 folder is NOT pruned: the SRC Kit runs on the ESP32 classic, so
+# the classic libraries are a shipping target.
 if [[ -d "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp32-arduino-libs" ]]; then
     for version_dir in "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp32-arduino-libs"/*/; do
-        for chip in esp32 esp32c3 esp32c6 esp32h2 esp32p4 esp32s2; do
+        for chip in esp32c3 esp32c6 esp32h2 esp32p4 esp32s2; do
             if [[ -d "${version_dir}${chip}" ]]; then
                 REL_PATH="Arduino/packages/esp32/tools/esp32-arduino-libs/$(basename "$version_dir")/$chip"
                 REMOVE_PATHS+=("$REL_PATH")
@@ -119,9 +120,9 @@ if [[ -d "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp32-arduino-libs" ]]; then
     done
 fi
 
-# Find non-S3 bin wrappers in esp-x32
+# Find the wrapper binaries of the targets that are not shipped
 if [[ -d "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp-x32/2405/bin" ]]; then
-    for file in "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp-x32/2405/bin"/xtensa-esp32-elf-* "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp-x32/2405/bin"/xtensa-esp32s2-elf-*; do
+    for file in "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp-x32/2405/bin"/xtensa-esp32s2-elf-*; do
         if [[ -f "$file" ]]; then
             REMOVE_PATHS+=("Arduino/packages/esp32/tools/esp-x32/2405/bin/$(basename "$file")")
         fi

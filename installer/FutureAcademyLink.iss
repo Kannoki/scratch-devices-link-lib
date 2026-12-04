@@ -53,6 +53,7 @@ Source: "..\dist\installer-payload\firmwares\*"; DestDir: "{app}\firmwares"; Fla
 #endif
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{tmp}"; DestName: "7za.exe"; Flags: deleteafterinstall
 Source: "..\dist\installer-payload\tools.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "..\dist\installer-payload\classic-hid-profile.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall
 #ifndef GuiBuild
 Source: "..\dist\installer-payload\node-v18.20.8-x64.msi"; DestDir: "{tmp}"; DestName: "node.msi"; Flags: deleteafterinstall
 #endif
@@ -382,6 +383,59 @@ begin
   end;
 end;
 
+{ Extract the Classic HID SDK profile that the SRC Kit uses as its default
+  toolchain. It is placed in the SRC Kit's own Arduino profile directory so
+  the board keeps its own toolchain and build cache, and also in the tools
+  tree as the fallback the shell looks for.
+  The profile is optional: when the archive is missing the SRC Kit reports
+  a clear install instruction at build time. }
+function ExtractClassicHidProfile: Boolean;
+var
+  ResultCode: Integer;
+  SevenZip: String;
+  Archive: String;
+  ProfileRoot: String;
+  ToolsRoot: String;
+  Params: String;
+begin
+  Result := False;
+  SevenZip := ExpandConstant('{tmp}\7za.exe');
+  Archive := ExpandConstant('{tmp}\classic-hid-profile.7z');
+  ProfileRoot := 'C:\futureacademy\userdata\arduino-profiles\windifySRCKit';
+  ToolsRoot := 'C:\futureacademy\tools\Arduino';
+
+  if not FileExists(SevenZip) then
+  begin
+    Log('Classic HID profile: 7-Zip helper missing, skipping.');
+    Exit;
+  end;
+  if not FileExists(Archive) then
+  begin
+    Log('Classic HID profile: archive not in the payload, skipping.');
+    Exit;
+  end;
+
+  ForceDirectories(ProfileRoot);
+  Params := 'x "' + Archive + '" -o"' + ProfileRoot + '" -y';
+  if not Exec(SevenZip, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  begin
+    Log('Classic HID profile: extraction failed, skipping.');
+    Exit;
+  end;
+  if (ResultCode <> 0) and (ResultCode <> 1) then
+  begin
+    Log('Classic HID profile: 7-Zip exit code ' + IntToStr(ResultCode) + ', skipping.');
+    Exit;
+  end;
+
+  ForceDirectories(ToolsRoot);
+  Params := 'x "' + Archive + '" -o"' + ToolsRoot + '" -y';
+  if Exec(SevenZip, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('Classic HID profile: fallback copy installed in the tools tree.');
+
+  Result := True;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
@@ -399,5 +453,8 @@ begin
       if not ExtractToolsArchive then
         Abort;
     end;
+    { Step 4: Install the Classic HID profile the SRC Kit needs for the
+      DualShock 4. It is optional, so a failure does not abort the install. }
+    ExtractClassicHidProfile;
   end;
 end;

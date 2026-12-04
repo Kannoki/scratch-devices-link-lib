@@ -17,9 +17,43 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version:
+    name: Resolve beta version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      cargo_version: ${{ steps.ver.outputs.cargo_version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Normalize version
+        id: ver
+        shell: pwsh
+        env:
+          BETA_VERSION: ${{ inputs.version }}
+        run: |
+          $version = $env:BETA_VERSION -replace '\s'
+          if (!$version) {
+            $version = $env:VERSION -replace '\s'
+          }
+          if (!$version) {
+            $version = (Select-String -Path shell/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          }
+          $version = $version -creplace '^v'
+          # Preserve tags such as v3.0.0b1 while giving Cargo a SemVer version.
+          $cargoVersion = $version -creplace '^([0-9]+\.[0-9]+\.[0-9]+)b([0-9]+)$', '$1-beta.$2'
+          if ($cargoVersion -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$') {
+            throw 'Use a version such as 3.0.0-beta.1 or 3.0.0b1.'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "cargo_version=$cargoVersion" >> $env:GITHUB_OUTPUT
+
   build:
     name: Build (${{ matrix.label }})
+    needs: version
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -47,25 +81,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set version
-        id: ver
+      - name: Set Cargo version
         shell: pwsh
+        env:
+          CARGO_VERSION: ${{ needs.version.outputs.cargo_version }}
         run: |
-          $inputVer = "${{ inputs.version }}".Trim()
-          $envVer = "$env:VERSION".Trim()
-          if ($inputVer) {
-            $raw = $inputVer
-          } elseif ($envVer) {
-            $raw = $envVer
-          } else {
-            $raw = (Select-String -Path shell/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          }
-          $version = $raw -replace '^v', ''
           $content = Get-Content shell/Cargo.toml -Raw
-          $content = $content -replace '(?<=^version = ")[^"]+', $version
+          $content = $content -replace '(?m)(?<=^version = ")[^"]+', $env:CARGO_VERSION
           Set-Content -Path shell/Cargo.toml -Value $content -NoNewline
-          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          Write-Host "Set version to $version"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -104,7 +127,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: bash
         run: |
-          VERSION="${{ steps.ver.outputs.version }}"
+          VERSION="$RELEASE_VERSION"
           mkdir -p "dist/FutureAcademy-${VERSION}"
           cp "shell/target/${{ matrix.rust_target }}/release/FutureAcademy.exe" "dist/FutureAcademy-${VERSION}/"
           cp "shell/target/${{ matrix.rust_target }}/release/FutureAcademy.exe" "dist/FutureAcademy-${VERSION}.exe"
@@ -115,7 +138,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ver = "${{ steps.ver.outputs.version }}"
+          $ver = $env:RELEASE_VERSION
           $zipName = "FutureAcademy-${{ matrix.os_name }}-$ver.zip"
           Compress-Archive -Path "dist\FutureAcademy-$ver" -DestinationPath "dist\$zipName" -Force
 
@@ -123,18 +146,19 @@ jobs:
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: FutureAcademy-${{ matrix.os_name }}-${{ steps.ver.outputs.version }}
+          name: FutureAcademy-${{ matrix.os_name }}-${{ env.RELEASE_VERSION }}
           path: |
             dist/*.zip
             dist/*.exe
-            dist/FutureAcademy-${{ steps.ver.outputs.version }}
+            dist/FutureAcademy-${{ env.RELEASE_VERSION }}
+          if-no-files-found: error
           retention-days: 7
 
       - name: Package macOS distribution
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          VERSION="${{ steps.ver.outputs.version }}"
+          VERSION="$RELEASE_VERSION"
           mkdir -p "dist/FutureAcademy-${VERSION}"
           cp "shell/target/${{ matrix.rust_target }}/release/FutureAcademy" "dist/FutureAcademy-${VERSION}/"
           echo "$VERSION" > "dist/FutureAcademy-${VERSION}/version.txt"
@@ -142,7 +166,7 @@ jobs:
       - name: Create zip (macOS)
         if: runner.os == 'macOS'
         run: |
-          VERSION="${{ steps.ver.outputs.version }}"
+          VERSION="$RELEASE_VERSION"
           ZIP_NAME="FutureAcademy-${{ matrix.os_name }}-${VERSION}.zip"
           ditto -c -k --sequesterRsrc --keepParent "dist/FutureAcademy-${VERSION}" "dist/${ZIP_NAME}"
 
@@ -150,14 +174,18 @@ jobs:
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
-          name: FutureAcademy-${{ matrix.os_name }}-${{ steps.ver.outputs.version }}
+          name: FutureAcademy-${{ matrix.os_name }}-${{ env.RELEASE_VERSION }}
           path: dist/*.zip
+          if-no-files-found: error
           retention-days: 7
 
   release:
     name: Release
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ needs.version.outputs.version }}
+      RELEASE_TAG: v${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
@@ -167,33 +195,20 @@ jobs:
           path: artifacts/
           merge-multiple: true
 
-      - name: Parse version
-        id: ver
-        shell: bash
-        run: |
-          RAW="${{ inputs.version || env.VERSION }}"
-          if [[ -z "${RAW// /}" ]]; then
-            RAW=$(grep '^version = ' shell/Cargo.toml | head -n 1 | sed 's/.*"\([^"]*\)".*/\1/')
-          fi
-          VERSION=$(echo "$RAW" | tr -d '[:space:]' | sed 's/^v//')
-          TAG="v${VERSION}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-
       - name: Generate release body
         run: |
           cat > release-body.md <<-EOF
-          ## Future Academy Link v${{ steps.ver.outputs.version }} (Beta)
+          ## Future Academy Link $RELEASE_TAG (Beta)
 
           > **Warning**: This is a pre-release build for testing purposes.
 
           ### Downloads
           | Platform | Asset |
           |----------|-------|
-          | Windows (Executable) | FutureAcademy-${{ steps.ver.outputs.version }}.exe |
-          | Windows | FutureAcademy-win-${{ steps.ver.outputs.version }}.zip |
-          | macOS Apple Silicon | FutureAcademy-arm64-${{ steps.ver.outputs.version }}.zip |
-          | macOS Intel | FutureAcademy-intel-${{ steps.ver.outputs.version }}.zip |
+          | Windows (Executable) | FutureAcademy-$RELEASE_VERSION.exe |
+          | Windows | FutureAcademy-win-$RELEASE_VERSION.zip |
+          | macOS Apple Silicon | FutureAcademy-arm64-$RELEASE_VERSION.zip |
+          | macOS Intel | FutureAcademy-intel-$RELEASE_VERSION.zip |
 
           ### Known Issues
           - Report bugs at https://github.com/${{ github.repository }}/issues
@@ -204,24 +219,25 @@ jobs:
           git remote set-url origin https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          remote_tag_sha=$(git ls-remote --tags origin "refs/tags/${{ steps.ver.outputs.tag }}" "refs/tags/${{ steps.ver.outputs.tag }}^{}" | awk 'END{print $1}')
+          remote_tag_sha=$(git ls-remote --tags origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" | awk 'END{print $1}')
           if [[ -z "$remote_tag_sha" ]]; then
-            git tag ${{ steps.ver.outputs.tag }} ${{ github.sha }}
-            git push origin ${{ steps.ver.outputs.tag }}
+            git tag "$RELEASE_TAG" "$GITHUB_SHA"
+            git push origin "$RELEASE_TAG"
           else
-            echo "Tag ${{ steps.ver.outputs.tag }} already exists remotely; skipping tag push."
+            echo "Tag $RELEASE_TAG already exists remotely; skipping tag push."
           fi
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
-          name: ${{ steps.ver.outputs.tag }} (Beta)
+          name: ${{ env.RELEASE_TAG }} (Beta)
           body_path: release-body.md
           files: |
-            artifacts/FutureAcademy-${{ steps.ver.outputs.version }}.exe
-            artifacts/FutureAcademy-win-${{ steps.ver.outputs.version }}.zip
-            artifacts/FutureAcademy-arm64-${{ steps.ver.outputs.version }}.zip
-            artifacts/FutureAcademy-intel-${{ steps.ver.outputs.version }}.zip
+            artifacts/FutureAcademy-${{ env.RELEASE_VERSION }}.exe
+            artifacts/FutureAcademy-win-${{ env.RELEASE_VERSION }}.zip
+            artifacts/FutureAcademy-arm64-${{ env.RELEASE_VERSION }}.zip
+            artifacts/FutureAcademy-intel-${{ env.RELEASE_VERSION }}.zip
+          fail_on_unmatched_files: true
           prerelease: true

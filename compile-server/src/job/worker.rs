@@ -502,13 +502,20 @@ fn collect_and_save_artifacts(
         "avr".to_string()
     };
 
+    // The flash size follows the FlashSize option of the fqbn. The ESP32
+    // classic board of the SRC Kit carries FlashSize=8M, the ESP32-S3 kit
+    // carries FlashSize=16M. A board without the option falls back to 4 MB.
     let flash_size = if lower_fqbn.split(':').take(3).eq(["esp32", "esp32", "esp32"]) {
         let size = fqbn
             .split(':')
             .nth(3)
             .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("FlashSize=")))
             .unwrap_or("4M");
-        format!("{}B", size)
+        if size.ends_with('B') {
+            size.to_string()
+        } else {
+            format!("{size}B")
+        }
     } else {
         "16MB".to_string()
     };
@@ -522,4 +529,98 @@ fn collect_and_save_artifacts(
         flash_size,
         parts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a directory that looks like an arduino-cli build output.
+    fn fake_build_dir(root: &Path) -> PathBuf {
+        let build_dir = root.join("build");
+        fs::create_dir_all(&build_dir).unwrap();
+        // The Arduino core names the artefacts `<project>.bootloader.bin`,
+        // `<project>.partitions.bin` and `<project>.bin`.
+        fs::write(build_dir.join("sketch.bootloader.bin"), b"boot").unwrap();
+        fs::write(build_dir.join("sketch.partitions.bin"), b"part").unwrap();
+        fs::write(build_dir.join("sketch.bin"), b"app").unwrap();
+        build_dir
+    }
+
+    #[test]
+    fn classic_manifest_reports_8mb_flash_and_the_classic_bootloader_offset() {
+        let root = std::env::temp_dir().join(format!("manifest-classic-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+
+        let manifest = collect_and_save_artifacts(
+            &build_dir,
+            &dest,
+            "esp32:esp32:esp32:CDCOnBoot=default,FlashMode=dio,FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled",
+        )
+        .unwrap();
+
+        assert_eq!(manifest.chip, "esp32");
+        assert_eq!(manifest.target, "esp32");
+        assert_eq!(manifest.flash_size, "8MB");
+        assert_eq!(manifest.flash_mode, "dio");
+
+        let bootloader = manifest
+            .parts
+            .iter()
+            .find(|part| part.name == "bootloader")
+            .unwrap();
+        assert_eq!(
+            bootloader.offset, 0x1000,
+            "The classic bootloader sits at 0x1000"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn s3_manifest_reports_16mb_flash_and_the_s3_bootloader_offset() {
+        let root = std::env::temp_dir().join(format!("manifest-s3-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+
+        let manifest = collect_and_save_artifacts(
+            &build_dir,
+            &dest,
+            "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=default",
+        )
+        .unwrap();
+
+        assert_eq!(manifest.chip, "esp32s3");
+        assert_eq!(manifest.flash_size, "16MB");
+
+        let bootloader = manifest
+            .parts
+            .iter()
+            .find(|part| part.name == "bootloader")
+            .unwrap();
+        assert_eq!(bootloader.offset, 0x0, "The S3 bootloader sits at 0x0");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classic_manifest_without_a_flash_size_falls_back_to_4mb() {
+        let root = std::env::temp_dir().join(format!("manifest-default-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+
+        let manifest = collect_and_save_artifacts(
+            &build_dir,
+            &dest,
+            "esp32:esp32:esp32:UploadSpeed=460800",
+        )
+        .unwrap();
+        assert_eq!(manifest.flash_size, "4MB");
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -1,13 +1,87 @@
 #!/usr/bin/env bash
 # Build the ESP32 Arduino 3.1.3 SDK used by Controller uploads.
+#
+# Two targets:
+#
+#   --target classic  the SRC Kit. The profile is installed inside the SRC
+#                     Kit's own Arduino profile directory, so the board keeps
+#                     its own toolchain, its own libraries and its own build
+#                     cache, and a toolchain update of the shared profile
+#                     cannot break it.
+#
+#   --target generic  any other board. The profile is installed into the
+#                     directory given on the command line.
 set -eo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "Usage: $0 PROFILE_DIR" >&2
+usage() {
+  cat >&2 <<'EOF'
+Usage: $0 [--target classic|generic] [--user-data DIR] PROFILE_DIR
+
+  --target classic   install the profile into the SRC Kit profile directory
+                     (<user-data>/arduino-profiles/windifySRCKit/esp32-classic-hid-3.1.3).
+                     PROFILE_DIR is then used as the scratch build directory.
+  --target generic   install the profile into PROFILE_DIR (default).
+  --user-data DIR    root of the user data directory used by --target classic.
+EOF
+}
+
+target=generic
+user_data=""
+profile_arg=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --target)
+      target="${2:-}"
+      shift 2
+      ;;
+    --user-data)
+      user_data="${2:-}"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      if [[ -n "$profile_arg" ]]; then
+        echo "Unexpected argument: $1" >&2
+        usage
+        exit 2
+      fi
+      profile_arg="$1"
+      shift
+      ;;
+  esac
+done
+
+if [[ -z "$profile_arg" ]]; then
+  usage
   exit 2
 fi
 
-profile=$(realpath -m "$1")
+case "$target" in
+  classic|generic) ;;
+  *)
+    echo "Unknown target: $target" >&2
+    usage
+    exit 2
+    ;;
+esac
+
+if [[ "$target" == "classic" ]]; then
+  if [[ -z "$user_data" ]]; then
+    user_data="${WINDY_USER_DATA:-}"
+  fi
+  if [[ -z "$user_data" ]]; then
+    echo "--target classic needs --user-data (or WINDY_USER_DATA)." >&2
+    exit 2
+  fi
+  profile=$(realpath -m "$user_data/arduino-profiles/windifySRCKit/esp32-classic-hid-3.1.3")
+else
+  profile=$(realpath -m "$profile_arg")
+fi
+
 if [[ -e "$profile/esp32" ]]; then
   echo "Choose a profile directory without an existing esp32 SDK." >&2
   exit 2

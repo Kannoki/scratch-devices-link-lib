@@ -132,6 +132,15 @@ pub fn validate_toolchain(tools_path: &Path) -> ToolchainValidation {
     {
         missing.push(format!("ESP32-S3 compiler ({compiler_name})"));
     }
+    // The SRC Kit runs on the ESP32 classic, which needs its own compiler.
+    // The classic toolchain is a shipping target, so it is validated too.
+    let classic_compiler_name = expected_binary("xtensa-esp32-elf-g++");
+    if find_file_named(&esp32_tools, &classic_compiler_name)
+        .filter(|path| is_executable(path))
+        .is_none()
+    {
+        missing.push(format!("ESP32 classic compiler ({classic_compiler_name})"));
+    }
     let frontend_name = expected_binary("cc1plus");
     if find_file_named(&esp32_tools.join("esp-x32"), &frontend_name)
         .filter(|path| is_executable(path))
@@ -668,6 +677,12 @@ mod tests {
             &root
                 .join("Arduino/packages/esp32/tools/xtensa/14.2/bin")
                 .join(expected_binary("xtensa-esp32s3-elf-g++")),
+        );
+        // The SRC Kit runs on the ESP32 classic, which needs its own compiler.
+        write_file(
+            &root
+                .join("Arduino/packages/esp32/tools/xtensa/14.2/bin")
+                .join(expected_binary("xtensa-esp32-elf-g++")),
         );
         write_file(
             &root

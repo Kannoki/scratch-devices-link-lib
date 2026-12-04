@@ -177,6 +177,27 @@ pub fn src_kit_arduino_path(user_data_path: &Path) -> PathBuf {
     user_data_path.join("arduino-profiles").join(SRC_KIT_LIBRARY_PROFILE)
 }
 
+/// Root of the Classic HID SDK profile of the SRC Kit.
+///
+/// The profile lives inside the SRC Kit's own profile directory so the board
+/// keeps its own toolchain, its own libraries and its own build cache, and a
+/// toolchain update of the shared profile cannot break it.
+///
+/// The layout under the root is the one the Classic HID SDK ships in:
+///
+/// ```text
+/// esp32-classic-hid-3.1.3/
+///   arduino-cli.yaml
+///   arduino-data/packages/esp32/hardware/esp32/3.1.3/platform.txt
+///   esp32/lib/libbt.a
+///   esp32/sdkconfig          (CONFIG_BT_HID_HOST_ENABLED=y)
+/// ```
+pub const SRC_KIT_CLASSIC_HID_PROFILE_DIR: &str = "esp32-classic-hid-3.1.3";
+
+pub fn src_kit_classic_hid_profile_path(profile_dir: &Path) -> PathBuf {
+    profile_dir.join(SRC_KIT_CLASSIC_HID_PROFILE_DIR)
+}
+
 /// Read installer registry values (Windows only). Port of `readInstallRegistry`.
 #[cfg(windows)]
 pub fn read_install_registry() -> Option<(Option<String>, Option<String>)> {

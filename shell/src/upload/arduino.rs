@@ -20,8 +20,8 @@ use crate::notification::Notification;
 use crate::paths::resolve_tool_binary;
 use crate::serial;
 use crate::upload::limits::{
-    ESP32_DEFAULT_16MB_APP_BYTES, MAX_FLASH_PROGRAM_BYTES, WINDIFY_ESP32_16MB_APP_BYTES,
-    WINDIFY_ESP32_16MB_PARTITIONS_CSV,
+    ESP32_CLASSIC_FLASH_SIZE_MB, ESP32_DEFAULT_8MB_APP_BYTES, ESP32_DEFAULT_16MB_APP_BYTES,
+    MAX_FLASH_PROGRAM_BYTES, WINDIFY_ESP32_16MB_APP_BYTES, WINDIFY_ESP32_16MB_PARTITIONS_CSV,
 };
 use crate::upload::{configure_killable, SendStd, UploadResult};
 
@@ -49,6 +49,10 @@ pub struct Arduino {
     config: Value,
     arduino_path: PathBuf,
     src_kit_profile: bool,
+    /// Root of the Arduino profile this build belongs to. For the SRC Kit
+    /// this is its own isolated profile directory, for every other device it
+    /// is the shared user-data Arduino directory.
+    profile_dir: PathBuf,
     synced_libraries_path: PathBuf,
     firmware_dir: PathBuf,
     config_file_path: PathBuf,
@@ -129,6 +133,7 @@ impl Arduino {
             config,
             arduino_path,
             src_kit_profile,
+            profile_dir,
             synced_libraries_path,
             firmware_dir,
             config_file_path,
@@ -159,6 +164,14 @@ impl Arduino {
         &self.peripheral_path
     }
 
+    /// Root of the Arduino profile this build belongs to.
+    ///
+    /// The SRC Kit keeps its own profile directory so its libraries and its
+    /// build cache stay isolated from the other devices.
+    pub fn profile_dir(&self) -> &Path {
+        &self.profile_dir
+    }
+
     /// Port of `abortUpload`. The session normally drives aborts through the
     /// shared abort flag returned by `abort_flag()`, but this mirrors the JS API.
     #[allow(dead_code)]
@@ -174,6 +187,15 @@ impl Arduino {
 
     fn fqbn_has_16m_flash(&self) -> bool {
         self.fqbn.to_lowercase().contains("flashsize=16m")
+    }
+
+    /// True when the target is the ESP32 classic, so the classic partition
+    /// scheme and the classic app size apply.
+    fn is_esp32_classic_target(&self) -> bool {
+        self.fqbn
+            .split(':')
+            .take(3)
+            .eq(["esp32", "esp32", "esp32"])
     }
 
     /// Port of `_parseUploadSketchPayload`. Returns (main, extra_files, bundled_libraries).
@@ -821,8 +843,23 @@ impl Arduino {
     }
 
     /// Port of `_buildCompileFqbn`.
+    ///
+    /// The 16 MB path of the ESP32-S3 kit stays as it is. The SRC Kit runs on
+    /// the ESP32 classic with 8 MB of flash, so its compile fqbn carries the
+    /// default_8MB partition scheme and never the 16 MB one.
     fn build_compile_fqbn(&self, has_windify_audio: bool) -> String {
-        if !self.is_esp32_target() || (!has_windify_audio && !self.fqbn_has_16m_flash()) {
+        if !self.is_esp32_target() {
+            return self.fqbn.clone();
+        }
+        if self.is_esp32_classic_target() && !has_windify_audio {
+            // The classic board keeps its own flash size and uses the
+            // default_8MB partition scheme of the Arduino core.
+            let mut f = self.fqbn.clone();
+            f = Self::with_fqbn_option(&f, "FlashSize", &format!("{ESP32_CLASSIC_FLASH_SIZE_MB}M"));
+            f = Self::with_fqbn_option(&f, "PartitionScheme", "default_8MB");
+            return f;
+        }
+        if !has_windify_audio && !self.fqbn_has_16m_flash() {
             return self.fqbn.clone();
         }
         if has_windify_audio {
@@ -853,12 +890,34 @@ impl Arduino {
 
     /// Build flash build-properties for ESP32 16M (returns the args to insert
     /// before the sketch path). Port of `_appendEsp32FlashBuildProperties`.
+    ///
+    /// The ESP32 classic board of the SRC Kit gets the default_8MB partition
+    /// scheme and the matching app size. The ESP32-S3 kit keeps the 16 MB
+    /// path.
     fn esp32_flash_build_properties(
         &self,
         has_windify_audio: bool,
         sendstd: &mut SendStd,
     ) -> Vec<String> {
-        if !self.is_esp32_target() || (!has_windify_audio && !self.fqbn_has_16m_flash()) {
+        if !self.is_esp32_target() {
+            return Vec::new();
+        }
+        if self.is_esp32_classic_target() && !has_windify_audio {
+            sendstd(
+                &format!(
+                    "{}[build] Using 8 MB flash partition table (3.19 MB APP).\n",
+                    ansi::YELLOW_DARK
+                ),
+                None,
+            );
+            return vec![
+                "--build-property".into(),
+                "build.partitions=default_8MB".into(),
+                "--build-property".into(),
+                format!("upload.maximum_size={}", ESP32_DEFAULT_8MB_APP_BYTES),
+            ];
+        }
+        if !has_windify_audio && !self.fqbn_has_16m_flash() {
             return Vec::new();
         }
         if has_windify_audio {
@@ -1076,15 +1135,35 @@ impl Arduino {
             None
         };
         let classic_hid = if self.src_kit_profile {
-            // Use this profile's config even when the sketch has a legacy profile marker.
-            let sketchbook = self.synced_libraries_path.with_file_name("sketchbook");
+            // The SRC Kit ships with the Classic HID SDK as its default
+            // toolchain, so the profile is selected for every sketch, not
+            // only for the ones that carry the legacy marker. That way the
+            // DualShock 4 works out of the box.
+            let profile_root = crate::paths::src_kit_classic_hid_profile_path(
+                &self.profile_dir(),
+            );
+            let sketchbook = self.profile_dir().join("sketchbook");
             fs::create_dir_all(&sketchbook).map_err(|error| error.to_string())?;
             crate::toolchain::write_arduino_config_with_user_dir(
                 &self.config_file_path,
                 &self.arduino_path,
                 &sketchbook,
             )?;
-            None
+            // The profile lives in the SRC Kit's own profile directory. The
+            // shared copy in the tools tree is the fallback for a machine
+            // where the installer has not placed the profile yet.
+            let roots = vec![
+                profile_root.clone(),
+                self.arduino_path.join("windify-classic-hid-3.1.3"),
+            ];
+            let profile = classic_hid::find_profile_at(&sketch_main, &self.fqbn, &roots)?;
+            if profile.is_none() {
+                return Err(format!(
+                    "The SRC Kit needs the Windify ESP32 Classic HID SDK (Arduino ESP32 3.1.3). Install the profile at {}.",
+                    profile_root.display()
+                ));
+            }
+            profile
         } else {
             classic_hid::profile_for_sketch(
                 &sketch_main,
@@ -1982,7 +2061,14 @@ impl Arduino {
     /// Port of `_clearEsp32FirmwareBeforeUpload` (with low-baud retry).
     fn clear_esp32_firmware_before_upload(&self, sendstd: &mut SendStd) -> Result<(), String> {
         let esptool = self.resolve_esp32_esptool_path();
-        let chip = self.cfg_str("espChip", "esp32s3");
+        // The SRC Kit runs on the ESP32 classic, every other board profile on
+        // the ESP32-S3.
+        let chip_default = if self.src_kit_profile {
+            "esp32"
+        } else {
+            "esp32s3"
+        };
+        let chip = self.cfg_str("espChip", chip_default);
         let before = self.cfg_str("espBefore", "default_reset");
         let after = self.cfg_str("espAfter", "hard_reset");
         let low_baud: u64 = 115200;
@@ -2763,6 +2849,144 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
         assert!(!Arduino::fqbn_declares_cdc("arduino:avr:uno"));
         // A UART-bridge board must keep the CH341 hint.
         assert!(!Arduino::fqbn_declares_cdc("esp32:esp32:esp32:CDCOnBoot=cdc"));
+    }
+
+    #[test]
+    fn classic_8m_fqbn_uses_the_default_8mb_partition_scheme() {
+        let root = std::env::temp_dir().join(format!("arduino-classic-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+
+        // The FQBN the editor sends for the SRC Kit.
+        let fqbn = "esp32:esp32:esp32:CDCOnBoot=default,UploadMode=default,FlashMode=dio,\
+FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled,DebugLevel=none,EraseFlash=none,\
+UploadSpeed=921600";
+        let arduino = Arduino::new(
+            "COM3",
+            json!({"fqbn": fqbn}),
+            &user_data,
+            &tools,
+        );
+
+        let compile_fqbn = arduino.build_compile_fqbn(false);
+        assert!(compile_fqbn.contains("FlashSize=8M"), "{compile_fqbn}");
+        assert!(compile_fqbn.contains("PartitionScheme=default_8MB"), "{compile_fqbn}");
+        assert!(
+            !compile_fqbn.contains("default_16MB"),
+            "The classic board must never use the 16 MB partition scheme: {compile_fqbn}"
+        );
+        assert!(
+            !compile_fqbn.contains("PartitionScheme=custom"),
+            "The classic board must not get the custom partition scheme: {compile_fqbn}"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn classic_8m_build_properties_use_the_default_8mb_scheme() {
+        let root = std::env::temp_dir().join(format!("arduino-classic-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+
+        let arduino = Arduino::new(
+            "COM3",
+            json!({"fqbn": "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB"}),
+            &user_data,
+            &tools,
+        );
+
+        let mut sink = Vec::new();
+        let properties = arduino.esp32_flash_build_properties(false, &mut |line, _| {
+            sink.push(line.to_string());
+        });
+
+        assert_eq!(properties.len(), 4, "{properties:?}");
+        assert_eq!(properties[0], "--build-property");
+        assert_eq!(properties[1], "build.partitions=default_8MB");
+        assert_eq!(properties[2], "--build-property");
+        assert_eq!(properties[3], format!("upload.maximum_size={}", ESP32_DEFAULT_8MB_APP_BYTES));
+        assert_eq!(ESP32_DEFAULT_8MB_APP_BYTES, 3342336);
+        assert!(
+            !properties.iter().any(|value| value.contains("16MB")),
+            "The classic board must not get the 16 MB build properties: {properties:?}"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn classic_target_keeps_the_16m_path_for_the_s3_kit() {
+        let root = std::env::temp_dir().join(format!("arduino-s3-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+
+        let arduino = Arduino::new(
+            "COM3",
+            json!({"fqbn": "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=default"}),
+            &user_data,
+            &tools,
+        );
+
+        let mut sink = Vec::new();
+        let properties = arduino.esp32_flash_build_properties(false, &mut |line, _| {
+            sink.push(line.to_string());
+        });
+        assert!(properties.iter().any(|value| value == "build.partitions=default_16MB"));
+        assert!(
+            properties
+                .iter()
+                .any(|value| value == &format!("upload.maximum_size={}", ESP32_DEFAULT_16MB_APP_BYTES))
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn src_kit_profile_lives_in_its_own_arduino_directory() {
+        let root = std::env::temp_dir().join(format!("arduino-src-kit-{}", Uuid::new_v4().simple()));
+        let user_data = root.join("user");
+        let tools = root.join("tools");
+
+        let arduino = Arduino::new(
+            "COM3",
+            json!({
+                "fqbn": "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB",
+                "libraryProfile": "windifySRCKit",
+            }),
+            &user_data,
+            &tools,
+        );
+
+        assert_eq!(
+            arduino.profile_dir(),
+            crate::paths::src_kit_arduino_path(&user_data),
+            "The SRC Kit keeps its own Arduino profile directory"
+        );
+        assert!(
+            arduino.profile_dir().starts_with(&user_data),
+            "The SRC Kit profile lives under the user data directory"
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_classic_hid_profile_ships_inside_the_src_kit_profile() {
+        let root = std::env::temp_dir().join(format!("arduino-hid-{}", Uuid::new_v4().simple()));
+        let profile_dir = root.join("arduino-profiles").join("windifySRCKit");
+        let hid = crate::paths::src_kit_classic_hid_profile_path(&profile_dir);
+        assert_eq!(
+            hid,
+            profile_dir.join("esp32-classic-hid-3.1.3"),
+            "The Classic HID profile lives inside the SRC Kit profile directory"
+        );
+        assert!(
+            hid.starts_with(&profile_dir),
+            "The Classic HID profile must not escape the SRC Kit profile directory"
+        );
+
+        let _ = fs::remove_dir_all(root);
     }
 }
 
