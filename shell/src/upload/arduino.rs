@@ -20,8 +20,8 @@ use crate::notification::Notification;
 use crate::paths::resolve_tool_binary;
 use crate::serial;
 use crate::upload::limits::{
-    ESP32_CLASSIC_FLASH_SIZE_MB, ESP32_DEFAULT_8MB_APP_BYTES, ESP32_DEFAULT_16MB_APP_BYTES,
-    MAX_FLASH_PROGRAM_BYTES, WINDIFY_ESP32_16MB_APP_BYTES, WINDIFY_ESP32_16MB_PARTITIONS_CSV,
+    ESP32_DEFAULT_16MB_APP_BYTES, MAX_FLASH_PROGRAM_BYTES, WINDIFY_ESP32_16MB_APP_BYTES,
+    WINDIFY_ESP32_16MB_PARTITIONS_CSV,
 };
 use crate::upload::{configure_killable, SendStd, UploadResult};
 
@@ -98,6 +98,11 @@ impl Arduino {
                 .to_string(),
             Some(Value::String(s)) => s.clone(),
             _ => String::new(),
+        };
+        // Resolve the short chip name before building paths or invoking Arduino CLI.
+        let fqbn = match fqbn.as_str() {
+            "esp32" => "esp32:esp32:esp32".to_owned(),
+            _ => fqbn,
         };
         // Write the resolved string back so the rest of the logic sees a string.
         if let Some(obj) = config.as_object_mut() {
@@ -842,27 +847,9 @@ impl Arduino {
         f
     }
 
-    /// Port of `_buildCompileFqbn`.
-    ///
-    /// The 16 MB path of the ESP32-S3 kit stays as it is. The SRC Kit runs on
-    /// the ESP32 classic with 8 MB of flash, so its compile fqbn carries the
-    /// default_8MB partition scheme and never the 16 MB one.
+    /// Preserve the selected flash and partition options on the classic ESP32.
     fn build_compile_fqbn(&self, has_windify_audio: bool) -> String {
-        if !self.is_esp32_target() {
-            return self.fqbn.clone();
-        }
-        if self.is_esp32_classic_target() && !has_windify_audio {
-            // The classic board keeps its own flash size and uses the
-            // default_8MB partition scheme of the Arduino core.
-            let mut f = self.fqbn.clone();
-            f = Self::with_fqbn_option(&f, "FlashSize", &format!("{ESP32_CLASSIC_FLASH_SIZE_MB}M"));
-            f = Self::with_fqbn_option(&f, "PartitionScheme", "default_8MB");
-            return f;
-        }
-        if !has_windify_audio && !self.fqbn_has_16m_flash() {
-            return self.fqbn.clone();
-        }
-        if has_windify_audio {
+        if has_windify_audio && self.is_esp32_target() && !self.is_esp32_classic_target() {
             return self.build_16m_custom_fqbn();
         }
         self.fqbn.clone()
@@ -871,13 +858,7 @@ impl Arduino {
     /// Port of `_writeEsp32PartitionTable`.
     fn write_esp32_partition_table(&self, has_windify_audio: bool) -> Result<(), String> {
         let partition_path = self.code_folder_path.join("partitions.csv");
-        if !self.is_esp32_target() || (!has_windify_audio && !self.fqbn_has_16m_flash()) {
-            if partition_path.exists() {
-                let _ = fs::remove_file(&partition_path);
-            }
-            return Ok(());
-        }
-        if has_windify_audio {
+        if has_windify_audio && self.is_esp32_target() && !self.is_esp32_classic_target() {
             fs::write(&partition_path, WINDIFY_ESP32_16MB_PARTITIONS_CSV)
                 .map_err(|e| e.to_string())?;
             return Ok(());
@@ -888,34 +869,14 @@ impl Arduino {
         Ok(())
     }
 
-    /// Build flash build-properties for ESP32 16M (returns the args to insert
-    /// before the sketch path). Port of `_appendEsp32FlashBuildProperties`.
-    ///
-    /// The ESP32 classic board of the SRC Kit gets the default_8MB partition
-    /// scheme and the matching app size. The ESP32-S3 kit keeps the 16 MB
-    /// path.
+    /// Build the legacy 16 MB flash overrides for non-classic ESP32 targets.
     fn esp32_flash_build_properties(
         &self,
         has_windify_audio: bool,
         sendstd: &mut SendStd,
     ) -> Vec<String> {
-        if !self.is_esp32_target() {
+        if !self.is_esp32_target() || self.is_esp32_classic_target() {
             return Vec::new();
-        }
-        if self.is_esp32_classic_target() && !has_windify_audio {
-            sendstd(
-                &format!(
-                    "{}[build] Using 8 MB flash partition table (3.19 MB APP).\n",
-                    ansi::YELLOW_DARK
-                ),
-                None,
-            );
-            return vec![
-                "--build-property".into(),
-                "build.partitions=default_8MB".into(),
-                "--build-property".into(),
-                format!("upload.maximum_size={}", ESP32_DEFAULT_8MB_APP_BYTES),
-            ];
         }
         if !has_windify_audio && !self.fqbn_has_16m_flash() {
             return Vec::new();
@@ -2852,65 +2813,64 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
     }
 
     #[test]
-    fn classic_8m_fqbn_uses_the_default_8mb_partition_scheme() {
-        let root = std::env::temp_dir().join(format!("arduino-classic-{}", Uuid::new_v4().simple()));
+    fn esp32_short_fqbn_resolves_to_the_classic_board() {
+        let root = std::env::temp_dir().join(format!("arduino-short-fqbn-{}", Uuid::new_v4().simple()));
         let user_data = root.join("user");
         let tools = root.join("tools");
 
-        // The FQBN the editor sends for the SRC Kit.
-        let fqbn = "esp32:esp32:esp32:CDCOnBoot=default,UploadMode=default,FlashMode=dio,\
-FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled,DebugLevel=none,EraseFlash=none,\
-UploadSpeed=921600";
-        let arduino = Arduino::new(
-            "COM3",
-            json!({"fqbn": fqbn}),
+        let regular = Arduino::new("COM3", json!({"fqbn": "esp32"}), &user_data, &tools);
+        assert_eq!(regular.fqbn, "esp32:esp32:esp32");
+
+        let src_kit = Arduino::new(
+            "COM4",
+            json!({
+                "fqbn": { (node_platform_key()): "esp32" },
+                "libraryProfile": crate::paths::SRC_KIT_LIBRARY_PROFILE
+            }),
             &user_data,
             &tools,
         );
-
-        let compile_fqbn = arduino.build_compile_fqbn(false);
-        assert!(compile_fqbn.contains("FlashSize=8M"), "{compile_fqbn}");
-        assert!(compile_fqbn.contains("PartitionScheme=default_8MB"), "{compile_fqbn}");
-        assert!(
-            !compile_fqbn.contains("default_16MB"),
-            "The classic board must never use the 16 MB partition scheme: {compile_fqbn}"
-        );
-        assert!(
-            !compile_fqbn.contains("PartitionScheme=custom"),
-            "The classic board must not get the custom partition scheme: {compile_fqbn}"
-        );
+        let fqbn = "esp32:esp32:esp32";
+        assert_eq!(src_kit.fqbn, fqbn);
+        assert_eq!(src_kit.build_compile_fqbn(false), fqbn);
 
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn classic_8m_build_properties_use_the_default_8mb_scheme() {
+    fn classic_build_preserves_board_memory_options() {
         let root = std::env::temp_dir().join(format!("arduino-classic-{}", Uuid::new_v4().simple()));
         let user_data = root.join("user");
         let tools = root.join("tools");
 
-        let arduino = Arduino::new(
-            "COM3",
-            json!({"fqbn": "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB"}),
-            &user_data,
-            &tools,
-        );
+        for fqbn in [
+            "esp32:esp32:esp32:FlashMode=dio,UploadSpeed=921600",
+            "esp32:esp32:esp32:FlashSize=4M,PartitionScheme=default,PSRAM=disabled",
+            "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled",
+        ] {
+            let arduino = Arduino::new(
+                "COM3",
+                json!({
+                    "fqbn": fqbn,
+                    "libraryProfile": crate::paths::SRC_KIT_LIBRARY_PROFILE,
+                }),
+                &user_data,
+                &tools,
+            );
 
-        let mut sink = Vec::new();
-        let properties = arduino.esp32_flash_build_properties(false, &mut |line, _| {
-            sink.push(line.to_string());
-        });
+            fs::create_dir_all(&arduino.code_folder_path).unwrap();
+            let partition_path = arduino.code_folder_path.join("partitions.csv");
+            fs::write(&partition_path, WINDIFY_ESP32_16MB_PARTITIONS_CSV).unwrap();
+            arduino.write_esp32_partition_table(true).unwrap();
+            assert!(!partition_path.exists());
 
-        assert_eq!(properties.len(), 4, "{properties:?}");
-        assert_eq!(properties[0], "--build-property");
-        assert_eq!(properties[1], "build.partitions=default_8MB");
-        assert_eq!(properties[2], "--build-property");
-        assert_eq!(properties[3], format!("upload.maximum_size={}", ESP32_DEFAULT_8MB_APP_BYTES));
-        assert_eq!(ESP32_DEFAULT_8MB_APP_BYTES, 3342336);
-        assert!(
-            !properties.iter().any(|value| value.contains("16MB")),
-            "The classic board must not get the 16 MB build properties: {properties:?}"
-        );
+            for has_audio in [false, true] {
+                assert_eq!(arduino.build_compile_fqbn(has_audio), fqbn);
+                assert!(arduino
+                    .esp32_flash_build_properties(has_audio, &mut |_, _| {})
+                    .is_empty());
+            }
+        }
 
         let _ = fs::remove_dir_all(root);
     }

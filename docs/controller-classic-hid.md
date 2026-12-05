@@ -7,11 +7,13 @@ Classic HID SDK is built separately: Arduino ESP32 3.1.3 with
 
 ## The SRC Kit ships it as its default toolchain
 
-The SRC Kit runs on the ESP32 classic (ESP32-WROOM-32E-N8R2) and every SRC
-Kit build uses this profile, so a DualShock 4 works out of the box on a fresh
-install. The profile lives inside the SRC Kit's own Arduino profile
-directory, so the board keeps its own toolchain, its own libraries and its
-own build cache:
+The SRC Kit uses the ESP32 Dev Module target (`esp32:esp32:esp32`). Link
+accepts `esp32` as a short name and preserves any explicit flash size,
+partition scheme, and PSRAM options. With the Arduino ESP32 3.1.3 defaults,
+the firmware uses 4 MB of flash and leaves PSRAM disabled.
+
+Every SRC Kit build uses the Classic HID SDK. Its toolchain, libraries, and
+build cache are stored in the SRC Kit's own Arduino profile directory.
 
 ```text
 <userdata>/arduino-profiles/windifySRCKit/esp32-classic-hid-3.1.3/

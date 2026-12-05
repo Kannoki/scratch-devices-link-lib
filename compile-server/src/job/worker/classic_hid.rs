@@ -66,7 +66,7 @@ pub fn profile_for_sketch_with_mode(
     let root = std::env::var_os("WINDIFY_ESP32_CLASSIC_HID_PROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| default_dir.to_path_buf());
-    resolve_profile(source, fqbn, &root, mode)
+    resolve_profile_at(source, fqbn, &root, mode)
 }
 
 /// Resolve the profile against an explicit root.
@@ -145,11 +145,14 @@ mod tests {
     #[test]
     fn selects_classic_hid_only_for_the_exact_marker() {
         let absent = missing_root();
-        assert!(
-            resolve_profile("void setup() {}", "arduino:avr:uno", &absent, ProfileMode::Marker)
-                .unwrap()
-                .is_none()
-        );
+        assert!(resolve_profile_at(
+            "void setup() {}",
+            "arduino:avr:uno",
+            &absent,
+            ProfileMode::Marker
+        )
+        .unwrap()
+        .is_none());
         assert!(resolve_profile_at(
             "// WINDIFY_COMPILE_PROFILE: OTHER",
             "esp32:esp32:esp32",
