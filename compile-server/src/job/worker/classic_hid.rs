@@ -6,6 +6,35 @@ use std::path::{Path, PathBuf};
 
 const MARKER: &str = "// WINDIFY_COMPILE_PROFILE: ESP32_CLASSIC_HID_3_1_3";
 
+/// Common baseline for classic ESP32 modules with 4 MB or more flash.
+pub const SRC_KIT_FQBN: &str = "esp32:esp32:esp32:FlashMode=dio,FlashFreq=40,FlashSize=4M,PartitionScheme=huge_app,PSRAM=disabled";
+
+/// Apply the SRC Kit memory baseline to saved board options as well as new ones.
+pub fn normalize_src_kit_fqbn(fqbn: &str) -> String {
+    if fqbn == "esp32" {
+        return SRC_KIT_FQBN.to_owned();
+    }
+    if fqbn.split(':').take(3).ne(["esp32", "esp32", "esp32"]) {
+        return fqbn.to_owned();
+    }
+    let baseline = SRC_KIT_FQBN.split(':').nth(3).unwrap();
+    let mut options: Vec<&str> = fqbn
+        .split(':')
+        .nth(3)
+        .unwrap_or("")
+        .split(',')
+        .filter(|option| !option.is_empty())
+        .filter(|option| {
+            let key = option.split('=').next().unwrap_or("").trim();
+            !["FlashMode", "FlashFreq", "FlashSize", "PartitionScheme", "PSRAM"]
+                .iter()
+                .any(|baseline_key| key.eq_ignore_ascii_case(baseline_key))
+        })
+        .collect();
+    options.extend(baseline.split(','));
+    format!("esp32:esp32:esp32:{}", options.join(","))
+}
+
 pub struct ClassicHidProfile {
     pub config: PathBuf,
     pub sdk_property: OsString,
@@ -132,6 +161,20 @@ pub fn find_profile_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn src_kit_memory_baseline_is_idempotent_and_keeps_upload_options() {
+        assert_eq!(normalize_src_kit_fqbn("esp32"), SRC_KIT_FQBN);
+        assert_eq!(normalize_src_kit_fqbn("esp32:esp32:esp32"), SRC_KIT_FQBN);
+        assert_eq!(normalize_src_kit_fqbn(SRC_KIT_FQBN), SRC_KIT_FQBN);
+        let legacy = "esp32:esp32:esp32:FlashSize=8M,flashsize=16M,PSRAM=enabled,FlashFreq=80,FlashMode=qio,PartitionScheme=default_8MB,UploadSpeed=921600";
+        let resolved = normalize_src_kit_fqbn(legacy);
+        assert_eq!(resolved, SRC_KIT_FQBN.replacen("esp32:esp32:esp32:", "esp32:esp32:esp32:UploadSpeed=921600,", 1));
+        assert_eq!(normalize_src_kit_fqbn(&resolved), resolved);
+        for other in ["", "arduino:avr:uno", "esp32:esp32:esp32s3:FlashSize=16M"] {
+            assert_eq!(normalize_src_kit_fqbn(other), other);
+        }
+    }
 
     /// A root that is guaranteed to hold no installed profile.
     ///

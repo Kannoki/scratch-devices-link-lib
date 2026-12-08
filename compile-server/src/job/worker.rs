@@ -338,24 +338,27 @@ pub async fn run_compile(
 }
 
 fn resolve_fqbn(config: &Option<Value>) -> String {
-    if let Some(cfg) = config {
-        if let Some(s) = cfg.get("fqbn").and_then(|v| v.as_str()) {
-            return s.to_string();
-        }
-        if let Some(obj) = cfg.get("fqbn").and_then(|v| v.as_object()) {
-            let key = if cfg!(target_os = "windows") {
-                "win32"
-            } else if cfg!(target_os = "macos") {
-                "darwin"
-            } else {
-                "linux"
-            };
-            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                return s.to_string();
-            }
-        }
+    let Some(cfg) = config else {
+        return String::new();
+    };
+    let key = if cfg!(target_os = "windows") {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let fqbn = cfg
+        .get("fqbn")
+        .and_then(|value| {
+            value.as_str().or_else(|| value.get(key).and_then(Value::as_str))
+        })
+        .unwrap_or("");
+    if cfg.get("libraryProfile").and_then(Value::as_str) == Some("windifySRCKit") {
+        classic_hid::normalize_src_kit_fqbn(fqbn)
+    } else {
+        fqbn.to_owned()
     }
-    String::new()
 }
 
 fn extract_windify_extra_files(code: &str) -> (String, BTreeMap<String, String>) {
@@ -502,9 +505,8 @@ fn collect_and_save_artifacts(
         "avr".to_string()
     };
 
-    // The flash size follows the FlashSize option of the fqbn. The ESP32
-    // classic board of the SRC Kit carries FlashSize=8M, the ESP32-S3 kit
-    // carries FlashSize=16M. A board without the option falls back to 4 MB.
+    // The classic flash size follows the resolved FQBN. SRC Kit uses a 4 MB
+    // baseline. A board without the option falls back to 4 MB.
     let flash_size = if lower_fqbn.split(':').take(3).eq(["esp32", "esp32", "esp32"]) {
         let size = fqbn
             .split(':')
@@ -520,12 +522,18 @@ fn collect_and_save_artifacts(
         "16MB".to_string()
     };
 
+    let flash_freq = fqbn
+        .split(':')
+        .nth(3)
+        .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("FlashFreq=")))
+        .map(|frequency| format!("{frequency}m"))
+        .unwrap_or_else(|| "80m".to_owned());
     Ok(FlashManifest {
         target: if is_esp32 { "esp32".into() } else { "avr".into() },
         fqbn: fqbn.to_string(),
         chip,
         flash_mode: "dio".into(),
-        flash_freq: "80m".into(),
+        flash_freq,
         flash_size,
         parts,
     })
@@ -534,6 +542,37 @@ fn collect_and_save_artifacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn src_kit_resolves_saved_8mb_config_to_the_4mb_baseline() {
+        let saved = "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled,UploadSpeed=460800";
+        let config = Some(serde_json::json!({
+            "fqbn": saved,
+            "libraryProfile": "windifySRCKit",
+        }));
+        let fqbn = resolve_fqbn(&config);
+        assert!(fqbn.contains("FlashSize=4M"));
+        assert!(fqbn.contains("PSRAM=disabled"));
+        assert!(fqbn.contains("UploadSpeed=460800"));
+        assert!(!fqbn.contains("8M"));
+        assert_eq!(resolve_fqbn(&Some(serde_json::json!({"fqbn": saved}))), saved);
+
+        let platform_config = Some(serde_json::json!({
+            "fqbn": {"win32": "esp32", "darwin": "esp32", "linux": "esp32"},
+            "libraryProfile": "windifySRCKit",
+        }));
+        assert_eq!(resolve_fqbn(&platform_config), classic_hid::SRC_KIT_FQBN);
+
+        let root = std::env::temp_dir().join(format!("manifest-src-kit-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+        let manifest = collect_and_save_artifacts(&build_dir, &dest, &fqbn).unwrap();
+        assert_eq!(manifest.flash_size, "4MB");
+        assert_eq!(manifest.flash_freq, "40m");
+        assert_eq!(manifest.chip, "esp32");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     /// Build a directory that looks like an arduino-cli build output.
     fn fake_build_dir(root: &Path) -> PathBuf {

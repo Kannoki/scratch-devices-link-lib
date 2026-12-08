@@ -104,6 +104,11 @@ impl Arduino {
             "esp32" => "esp32:esp32:esp32".to_owned(),
             _ => fqbn,
         };
+        let fqbn = if src_kit_profile {
+            classic_hid::normalize_src_kit_fqbn(&fqbn)
+        } else {
+            fqbn
+        };
         // Write the resolved string back so the rest of the logic sees a string.
         if let Some(obj) = config.as_object_mut() {
             obj.insert("fqbn".to_string(), Value::String(fqbn.clone()));
@@ -2830,7 +2835,7 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
             &user_data,
             &tools,
         );
-        let fqbn = "esp32:esp32:esp32";
+        let fqbn = classic_hid::SRC_KIT_FQBN;
         assert_eq!(src_kit.fqbn, fqbn);
         assert_eq!(src_kit.build_compile_fqbn(false), fqbn);
 
@@ -2838,7 +2843,7 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
     }
 
     #[test]
-    fn classic_build_preserves_board_memory_options() {
+    fn src_kit_normalizes_saved_board_memory_options() {
         let root = std::env::temp_dir().join(format!("arduino-classic-{}", Uuid::new_v4().simple()));
         let user_data = root.join("user");
         let tools = root.join("tools");
@@ -2857,6 +2862,22 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
                 &user_data,
                 &tools,
             );
+            let regular = Arduino::new(
+                "COM4",
+                json!({"fqbn": fqbn}),
+                &user_data,
+                &tools,
+            );
+            assert_eq!(regular.fqbn, fqbn);
+            assert!(arduino.fqbn.contains("FlashSize=4M"));
+            assert!(arduino.fqbn.contains("FlashFreq=40"));
+            assert!(arduino.fqbn.contains("PartitionScheme=huge_app"));
+            assert!(arduino.fqbn.contains("PSRAM=disabled"));
+            assert!(!arduino.fqbn.contains("8M"));
+            if fqbn.contains("UploadSpeed=921600") {
+                assert!(arduino.fqbn.contains("UploadSpeed=921600"));
+            }
+            assert_eq!(arduino.config["fqbn"], arduino.fqbn);
 
             fs::create_dir_all(&arduino.code_folder_path).unwrap();
             let partition_path = arduino.code_folder_path.join("partitions.csv");
@@ -2865,7 +2886,7 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
             assert!(!partition_path.exists());
 
             for has_audio in [false, true] {
-                assert_eq!(arduino.build_compile_fqbn(has_audio), fqbn);
+                assert_eq!(arduino.build_compile_fqbn(has_audio), arduino.fqbn);
                 assert!(arduino
                     .esp32_flash_build_properties(has_audio, &mut |_, _| {})
                     .is_empty());
