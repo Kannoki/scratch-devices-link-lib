@@ -14,7 +14,8 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::notification::Notification;
+use crate::toolchain::package;
+use crate::notification;
 
 #[cfg(target_os = "macos")]
 pub const TOOLS_7Z: &str = "tools-mac.7z";
@@ -60,7 +61,7 @@ fn acquire_install_lock(tools_path: &Path) -> Result<File, String> {
 
 /// Validate an existing install or atomically replace it with a fresh package.
 pub fn ensure_tools(tools_path: &Path, progress: ProgressFn) -> ToolsStatus {
-    match crate::toolchain::repair_executable_permissions(tools_path) {
+    match crate::toolchain::package::repair_executable_permissions(tools_path) {
         Ok(repaired) if repaired > 0 => {
             tracing::info!("[tools] restored execute permission on {repaired} files");
         }
@@ -68,7 +69,7 @@ pub fn ensure_tools(tools_path: &Path, progress: ProgressFn) -> ToolsStatus {
         Err(error) => tracing::warn!("[tools] permission repair failed: {error}"),
     }
 
-    let current = crate::toolchain::validate_toolchain(tools_path);
+    let current = package::validate_toolchain(tools_path);
     if current.is_ready() {
         progress(100);
         return ToolsStatus::Present;
@@ -89,10 +90,10 @@ pub fn ensure_tools(tools_path: &Path, progress: ProgressFn) -> ToolsStatus {
             return ToolsStatus::Failed(format!("tool package installation failed: {error}"))
         }
     };
-    if let Err(error) = crate::toolchain::repair_executable_permissions(tools_path) {
+    if let Err(error) = package::repair_executable_permissions(tools_path) {
         tracing::warn!("[tools] post-lock permission repair failed: {error}");
     }
-    if crate::toolchain::validate_toolchain(tools_path).is_ready() {
+    if package::validate_toolchain(tools_path).is_ready() {
         tracing::info!("[tools] another process completed toolchain installation");
         progress(100);
         return ToolsStatus::Present;
@@ -145,11 +146,11 @@ fn download_extract_and_install(tools_path: &Path, progress: ProgressFn) -> Resu
         .map_err(|error| format!("extract {TOOLS_7Z}: {error}"))?;
 
         let prepared = extracted_package_root(&stage)?;
-        let repaired = crate::toolchain::repair_executable_permissions(&prepared)?;
+        let repaired = package::repair_executable_permissions(&prepared)?;
         if repaired > 0 {
             tracing::info!("[tools] restored execute permission on {repaired} staged files");
         }
-        let validation = crate::toolchain::validate_toolchain(&prepared);
+        let validation = package::validate_toolchain(&prepared);
         if !validation.is_ready() {
             return Err(format!(
                 "downloaded archive is incomplete: {}",
@@ -346,9 +347,9 @@ fn download_once(url: &str, destination: &Path, progress: ProgressFn) -> Result<
     // bar. When the total size is unknown we fall back to a spinner.
     let total = expected_size.unwrap_or(0);
     let notif = if total > 0 {
-        Notification::download_progress("Downloading toolchain", total)
+        notification::Notification::download_progress("Downloading toolchain", total)
     } else {
-        Notification::spinner("Downloading toolchain")
+        notification::Notification::spinner("Downloading toolchain")
     };
 
     let result: Result<(), String> = (|| {

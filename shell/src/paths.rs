@@ -1,9 +1,16 @@
 //! Runtime path resolution. Port of `src/lib/runtime-paths.js`.
+//!
+//! This is the lowest layer of the crate: it only turns environment and
+//! filesystem facts into locations. It owns the Arduino CLI file name because
+//! that is a platform fact about the toolchain layout, and both the package
+//! validator and the installer need it without importing each other.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-use crate::toolchain::CLI_FILE;
+pub const CLI_FILE: &str = "arduino-cli.exe";
+#[cfg(not(windows))]
+pub const CLI_FILE: &str = "arduino-cli";
 
 #[cfg(windows)]
 const INSTALL_REGISTRY_KEY: &str = r"Software\Windify\Future Academy";
@@ -169,6 +176,33 @@ pub fn resolve_user_data_path(base_dir: &Path) -> PathBuf {
 /// toolchain update cannot erase libraries received over WebSocket.
 pub fn synced_libraries_path(user_data_path: &Path) -> PathBuf {
     user_data_path.join("arduino").join("web-libraries")
+}
+
+pub const SRC_KIT_LIBRARY_PROFILE: &str = "windifySRCKit";
+
+pub fn src_kit_arduino_path(user_data_path: &Path) -> PathBuf {
+    user_data_path.join("arduino-profiles").join(SRC_KIT_LIBRARY_PROFILE)
+}
+
+/// Root of the Classic HID SDK profile of the SRC Kit.
+///
+/// The profile lives inside the SRC Kit's own profile directory so the board
+/// keeps its own toolchain, its own libraries and its own build cache, and a
+/// toolchain update of the shared profile cannot break it.
+///
+/// The layout under the root is the one the Classic HID SDK ships in:
+///
+/// ```text
+/// esp32-classic-hid-3.1.3/
+///   arduino-cli.yaml
+///   arduino-data/packages/esp32/hardware/esp32/3.1.3/platform.txt
+///   esp32/lib/libbt.a
+///   esp32/sdkconfig          (CONFIG_BT_HID_HOST_ENABLED=y)
+/// ```
+pub const SRC_KIT_CLASSIC_HID_PROFILE_DIR: &str = "esp32-classic-hid-3.1.3";
+
+pub fn src_kit_classic_hid_profile_path(profile_dir: &Path) -> PathBuf {
+    profile_dir.join(SRC_KIT_CLASSIC_HID_PROFILE_DIR)
 }
 
 /// Read installer registry values (Windows only). Port of `readInstallRegistry`.

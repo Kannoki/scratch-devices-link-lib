@@ -16,6 +16,8 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::job::{Job, ProgressEvent};
 
+mod classic_hid;
+
 /// Input payload sent by the client.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CompilePayload {
@@ -128,6 +130,11 @@ pub async fn run_compile(
 
     // Extract main sketch & extra files.
     let raw_main = payload.main.unwrap_or_default();
+    let classic_hid = classic_hid::profile_for_sketch(
+        &raw_main,
+        &fqbn,
+        Path::new("/opt/windify/esp32-classic-hid-3.1.3"),
+    )?;
     let (cleaned_main, extracted_extra) = extract_windify_extra_files(&raw_main);
 
     let mut all_files = extracted_extra;
@@ -201,11 +208,20 @@ pub async fn run_compile(
         "--verbose".into(),
         "--build-path".into(),
         build_dir.as_os_str().to_owned(),
-        "--build-cache-path".into(),
-        cache_dir.as_os_str().to_owned(),
     ];
+    if classic_hid.is_none() {
+        args.extend([
+            OsString::from("--build-cache-path"),
+            cache_dir.as_os_str().to_owned(),
+        ]);
+    }
 
-    if let Some(ref cfg_file) = config.arduino_config_file {
+    if let Some(profile) = classic_hid {
+        args.push("--config-file".into());
+        args.push(profile.config.into_os_string());
+        args.push("--build-property".into());
+        args.push(profile.sdk_property);
+    } else if let Some(ref cfg_file) = config.arduino_config_file {
         if cfg_file.exists() {
             args.push("--config-file".into());
             args.push(cfg_file.as_os_str().to_owned());
@@ -322,24 +338,27 @@ pub async fn run_compile(
 }
 
 fn resolve_fqbn(config: &Option<Value>) -> String {
-    if let Some(cfg) = config {
-        if let Some(s) = cfg.get("fqbn").and_then(|v| v.as_str()) {
-            return s.to_string();
-        }
-        if let Some(obj) = cfg.get("fqbn").and_then(|v| v.as_object()) {
-            let key = if cfg!(target_os = "windows") {
-                "win32"
-            } else if cfg!(target_os = "macos") {
-                "darwin"
-            } else {
-                "linux"
-            };
-            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
-                return s.to_string();
-            }
-        }
+    let Some(cfg) = config else {
+        return String::new();
+    };
+    let key = if cfg!(target_os = "windows") {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let fqbn = cfg
+        .get("fqbn")
+        .and_then(|value| {
+            value.as_str().or_else(|| value.get(key).and_then(Value::as_str))
+        })
+        .unwrap_or("");
+    if cfg.get("libraryProfile").and_then(Value::as_str) == Some("windifySRCKit") {
+        classic_hid::normalize_src_kit_fqbn(fqbn)
+    } else {
+        fqbn.to_owned()
     }
-    String::new()
 }
 
 fn extract_windify_extra_files(code: &str) -> (String, BTreeMap<String, String>) {
@@ -486,13 +505,161 @@ fn collect_and_save_artifacts(
         "avr".to_string()
     };
 
+    // The classic flash size follows the resolved FQBN. SRC Kit uses a 4 MB
+    // baseline. A board without the option falls back to 4 MB.
+    let flash_size = if lower_fqbn.split(':').take(3).eq(["esp32", "esp32", "esp32"]) {
+        let size = fqbn
+            .split(':')
+            .nth(3)
+            .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("FlashSize=")))
+            .unwrap_or("4M");
+        if size.ends_with('B') {
+            size.to_string()
+        } else {
+            format!("{size}B")
+        }
+    } else {
+        "16MB".to_string()
+    };
+
+    let flash_freq = fqbn
+        .split(':')
+        .nth(3)
+        .and_then(|options| options.split(',').find_map(|option| option.strip_prefix("FlashFreq=")))
+        .map(|frequency| format!("{frequency}m"))
+        .unwrap_or_else(|| "80m".to_owned());
     Ok(FlashManifest {
         target: if is_esp32 { "esp32".into() } else { "avr".into() },
         fqbn: fqbn.to_string(),
         chip,
         flash_mode: "dio".into(),
-        flash_freq: "80m".into(),
-        flash_size: "16MB".into(),
+        flash_freq,
+        flash_size,
         parts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn src_kit_resolves_saved_8mb_config_to_the_4mb_baseline() {
+        let saved = "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled,UploadSpeed=460800";
+        let config = Some(serde_json::json!({
+            "fqbn": saved,
+            "libraryProfile": "windifySRCKit",
+        }));
+        let fqbn = resolve_fqbn(&config);
+        assert!(fqbn.contains("FlashSize=4M"));
+        assert!(fqbn.contains("PSRAM=disabled"));
+        assert!(fqbn.contains("UploadSpeed=460800"));
+        assert!(!fqbn.contains("8M"));
+        assert_eq!(resolve_fqbn(&Some(serde_json::json!({"fqbn": saved}))), saved);
+
+        let platform_config = Some(serde_json::json!({
+            "fqbn": {"win32": "esp32", "darwin": "esp32", "linux": "esp32"},
+            "libraryProfile": "windifySRCKit",
+        }));
+        assert_eq!(resolve_fqbn(&platform_config), classic_hid::SRC_KIT_FQBN);
+
+        let root = std::env::temp_dir().join(format!("manifest-src-kit-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+        let manifest = collect_and_save_artifacts(&build_dir, &dest, &fqbn).unwrap();
+        assert_eq!(manifest.flash_size, "4MB");
+        assert_eq!(manifest.flash_freq, "40m");
+        assert_eq!(manifest.chip, "esp32");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Build a directory that looks like an arduino-cli build output.
+    fn fake_build_dir(root: &Path) -> PathBuf {
+        let build_dir = root.join("build");
+        fs::create_dir_all(&build_dir).unwrap();
+        // The Arduino core names the artefacts `<project>.bootloader.bin`,
+        // `<project>.partitions.bin` and `<project>.bin`.
+        fs::write(build_dir.join("sketch.bootloader.bin"), b"boot").unwrap();
+        fs::write(build_dir.join("sketch.partitions.bin"), b"part").unwrap();
+        fs::write(build_dir.join("sketch.bin"), b"app").unwrap();
+        build_dir
+    }
+
+    #[test]
+    fn classic_manifest_reports_8mb_flash_and_the_classic_bootloader_offset() {
+        let root = std::env::temp_dir().join(format!("manifest-classic-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+
+        let manifest = collect_and_save_artifacts(
+            &build_dir,
+            &dest,
+            "esp32:esp32:esp32:CDCOnBoot=default,FlashMode=dio,FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled",
+        )
+        .unwrap();
+
+        assert_eq!(manifest.chip, "esp32");
+        assert_eq!(manifest.target, "esp32");
+        assert_eq!(manifest.flash_size, "8MB");
+        assert_eq!(manifest.flash_mode, "dio");
+
+        let bootloader = manifest
+            .parts
+            .iter()
+            .find(|part| part.name == "bootloader")
+            .unwrap();
+        assert_eq!(
+            bootloader.offset, 0x1000,
+            "The classic bootloader sits at 0x1000"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn s3_manifest_reports_16mb_flash_and_the_s3_bootloader_offset() {
+        let root = std::env::temp_dir().join(format!("manifest-s3-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+
+        let manifest = collect_and_save_artifacts(
+            &build_dir,
+            &dest,
+            "esp32:esp32:esp32s3:FlashSize=16M,PartitionScheme=default",
+        )
+        .unwrap();
+
+        assert_eq!(manifest.chip, "esp32s3");
+        assert_eq!(manifest.flash_size, "16MB");
+
+        let bootloader = manifest
+            .parts
+            .iter()
+            .find(|part| part.name == "bootloader")
+            .unwrap();
+        assert_eq!(bootloader.offset, 0x0, "The S3 bootloader sits at 0x0");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classic_manifest_without_a_flash_size_falls_back_to_4mb() {
+        let root = std::env::temp_dir().join(format!("manifest-default-{}", Uuid::new_v4()));
+        let build_dir = fake_build_dir(&root);
+        let dest = root.join("artifacts");
+        fs::create_dir_all(&dest).unwrap();
+
+        let manifest = collect_and_save_artifacts(
+            &build_dir,
+            &dest,
+            "esp32:esp32:esp32:UploadSpeed=460800",
+        )
+        .unwrap();
+        assert_eq!(manifest.flash_size, "4MB");
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

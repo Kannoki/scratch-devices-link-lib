@@ -52,6 +52,7 @@ Source: "..\dist\installer-payload\firmwares\*"; DestDir: "{app}\firmwares"; Fla
 #endif
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{tmp}"; DestName: "7za.exe"; Flags: deleteafterinstall
 Source: "..\dist\installer-payload\tools.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "..\dist\installer-payload\classic-hid-profile.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall
 #ifndef GuiBuild
 Source: "..\dist\installer-payload\node-v18.20.8-x64.msi"; DestDir: "{tmp}"; DestName: "node.msi"; Flags: deleteafterinstall
 #endif

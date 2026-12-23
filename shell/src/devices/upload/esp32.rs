@@ -14,13 +14,22 @@ use serde_json::Value;
 
 use crate::ansi;
 use crate::notification::Notification;
-use crate::upload::{configure_killable, kill_tree, SendStd, UploadResult};
+use crate::devices::upload::{configure_killable, kill_tree, SendStd, UploadResult};
 
 /// Default flash addresses (bootloader 0x0, partitions 0x8000, firmware 0x10000).
 pub const DEFAULT_BOOTLOADER_ADDR: u64 = 0x0;
 pub const DEFAULT_PARTITIONS_ADDR: u64 = 0x8000;
 pub const DEFAULT_FIRMWARE_ADDR: u64 = 0x10000;
 pub const DEFAULT_BAUDRATE: u64 = 921600;
+
+/// One binary to write at a given flash offset.
+#[derive(Debug, Clone)]
+pub struct FlashPart {
+    /// Human label used for progress messages ("bootloader", "firmware", ...).
+    pub name: String,
+    pub offset: u64,
+    pub path: PathBuf,
+}
 
 pub struct Esp32 {
     peripheral_path: String,
@@ -149,6 +158,43 @@ impl Esp32 {
         Ok([out[0].clone(), out[1].clone(), out[2].clone()])
     }
 
+    /// Copy local files into the shared temp dir and describe them as parts.
+    /// Used by the MicroPython path, where the firmware image and any extra
+    /// binaries come from the cache rather than from a bins payload.
+    pub fn stage_parts(&mut self, parts: &[(String, u64, PathBuf)]) -> Result<Vec<FlashPart>, String> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let pid = std::process::id();
+        let rand: String = uuid::Uuid::new_v4().simple().to_string()[..6].to_string();
+        let temp_root = self
+            .user_data_path
+            .join("esp32")
+            .join(format!("esp32_flash_{}_{}_{}", ts, pid, rand));
+        fs::create_dir_all(&temp_root).map_err(|e| e.to_string())?;
+        self.temp_dir = Some(temp_root.clone());
+
+        let mut staged = Vec::with_capacity(parts.len());
+        for (index, (name, offset, source)) in parts.iter().enumerate() {
+            if !source.exists() {
+                return Err(format!("{} image not found: {}", name, source.display()));
+            }
+            let safe_name: String = name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let target = temp_root.join(format!("{:02}_{}.bin", index, safe_name));
+            fs::copy(source, &target).map_err(|e| e.to_string())?;
+            staged.push(FlashPart {
+                name: name.clone(),
+                offset: *offset,
+                path: target,
+            });
+        }
+        Ok(staged)
+    }
+
     fn cfg_str<'a>(&'a self, key: &str, default: &'a str) -> String {
         self.config
             .get(key)
@@ -172,11 +218,33 @@ impl Esp32 {
             .unwrap_or(default)
     }
 
-    /// Port of `_buildArgs`.
+    /// Port of `_buildArgs`. Kept for the fixed three-bin ESP32 layout.
     fn build_args(&self, files: &[PathBuf; 3]) -> Vec<OsString> {
+        let parts = [
+            FlashPart {
+                name: "bootloader".to_string(),
+                offset: self.addr("bootloader", DEFAULT_BOOTLOADER_ADDR),
+                path: files[0].clone(),
+            },
+            FlashPart {
+                name: "partitions".to_string(),
+                offset: self.addr("partitions", DEFAULT_PARTITIONS_ADDR),
+                path: files[1].clone(),
+            },
+            FlashPart {
+                name: "firmware".to_string(),
+                offset: self.addr("firmware", DEFAULT_FIRMWARE_ADDR),
+                path: files[2].clone(),
+            },
+        ];
+        self.build_args_for(self.cfg_str("chip", "esp32s3").as_str(), &parts)
+    }
+
+    /// Build esptool `write_flash` arguments for an arbitrary chip and part list.
+    fn build_args_for(&self, chip: &str, parts: &[FlashPart]) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec![
             "--chip".into(),
-            self.cfg_str("chip", "esp32s3").into(),
+            chip.into(),
             "--port".into(),
             self.peripheral_path.clone().into(),
             "--baud".into(),
@@ -204,15 +272,10 @@ impl Esp32 {
         args.push("--flash_size".into());
         args.push(self.cfg_str("flashSize", "keep").into());
 
-        let boot = self.addr("bootloader", DEFAULT_BOOTLOADER_ADDR);
-        let part = self.addr("partitions", DEFAULT_PARTITIONS_ADDR);
-        let fw = self.addr("firmware", DEFAULT_FIRMWARE_ADDR);
-        args.push(format!("0x{:x}", boot).into());
-        args.push(files[0].as_os_str().to_owned());
-        args.push(format!("0x{:x}", part).into());
-        args.push(files[1].as_os_str().to_owned());
-        args.push(format!("0x{:x}", fw).into());
-        args.push(files[2].as_os_str().to_owned());
+        for part in parts {
+            args.push(format!("0x{:x}", part.offset).into());
+            args.push(part.path.as_os_str().to_owned());
+        }
         args
     }
 
@@ -276,12 +339,57 @@ impl Esp32 {
         result.map_err(|(e, _)| e)
     }
 
+    /// Flash an arbitrary set of parts for a given chip (MicroPython firmware,
+    /// merged images, or any multi-offset layout).
+    pub fn flash_parts(
+        &self,
+        chip: &str,
+        parts: &[FlashPart],
+        sendstd: &mut SendStd,
+    ) -> Result<UploadResult, String> {
+        let mut result = self.flash_parts_once(chip, parts, sendstd);
+        if let Err((err, is_busy)) = result {
+            if is_busy && cfg!(target_os = "windows") {
+                sendstd(
+                    &format!(
+                        "{}[esp32] Port busy on Windows, retrying in 350ms...\n",
+                        ansi::YELLOW_DARK
+                    ),
+                    None,
+                );
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                result = self.flash_parts_once(chip, parts, sendstd);
+            } else {
+                return Err(err);
+            }
+        }
+        result.map_err(|(e, _)| e)
+    }
+
     fn flash_bins_once(
         &self,
         files: &[PathBuf; 3],
         sendstd: &mut SendStd,
     ) -> Result<UploadResult, (String, bool)> {
         let args = self.build_args(files);
+        self.run_esptool(args, sendstd)
+    }
+
+    fn flash_parts_once(
+        &self,
+        chip: &str,
+        parts: &[FlashPart],
+        sendstd: &mut SendStd,
+    ) -> Result<UploadResult, (String, bool)> {
+        let args = self.build_args_for(chip, parts);
+        self.run_esptool(args, sendstd)
+    }
+
+    fn run_esptool(
+        &self,
+        args: Vec<OsString>,
+        sendstd: &mut SendStd,
+    ) -> Result<UploadResult, (String, bool)> {
         let exe_label = self
             .esptool_path
             .file_name()
@@ -353,13 +461,17 @@ impl Esp32 {
                     }
                 }
                 if line.starts_with("Writing at 0x") {
-                    // Tag the active phase.
-                    if line.contains(&format!("0x{:x}", DEFAULT_BOOTLOADER_ADDR)) {
-                        notif.set_message("Flashing bootloader");
-                    } else if line.contains(&format!("0x{:x}", DEFAULT_PARTITIONS_ADDR)) {
-                        notif.set_message("Flashing partitions");
-                    } else if line.contains(&format!("0x{:x}", DEFAULT_FIRMWARE_ADDR)) {
-                        notif.set_message("Flashing firmware");
+                    // Tag the active phase from the part whose offset appears.
+                    let phase = [
+                        (DEFAULT_BOOTLOADER_ADDR, "bootloader"),
+                        (DEFAULT_PARTITIONS_ADDR, "partitions"),
+                        (DEFAULT_FIRMWARE_ADDR, "firmware"),
+                    ]
+                    .into_iter()
+                    .find(|(offset, _)| line.contains(&format!("0x{:x}", offset)))
+                    .map(|(_, label)| label);
+                    if let Some(label) = phase {
+                        notif.set_message(&format!("Flashing {}", label));
                     }
                 }
                 sendstd(&format!("{}\n", Self::paint(&line)), prog);
@@ -392,7 +504,7 @@ impl Esp32 {
                 Ok(UploadResult::Success)
             }
             other => {
-                if crate::upload::arduino::Arduino::is_post_flash_reset_abort(&raw_output) {
+                if crate::devices::upload::is_post_flash_reset_abort(&raw_output) {
                     sendstd(
                         &format!(
                             "{}[esp32] Flash verified successfully. (Post-reset serial close aborted by Windows 995, ignored)\n",
