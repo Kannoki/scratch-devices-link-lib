@@ -95,21 +95,12 @@ jobs:
           echo "$VERSION" > "dist/FutureAcademy-${VERSION}/version.txt"
           if [ -d tools ]; then cp -r tools "dist/FutureAcademy-${VERSION}/"; fi
 
-      - name: Create zip (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ver = "${{ steps.ver.outputs.version }}"
-          $zipName = "FutureAcademy-${{ matrix.os_name }}-$ver.zip"
-          Compress-Archive -Path "dist\FutureAcademy-$ver" -DestinationPath "dist\$zipName" -Force
-
       - name: Upload Windows artifacts
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: FutureAcademy-${{ matrix.os_name }}-${{ steps.ver.outputs.version }}
           path: |
-            dist/*.zip
             dist/*.exe
             dist/FutureAcademy-${{ steps.ver.outputs.version }}
           retention-days: 7
@@ -135,7 +126,13 @@ jobs:
           if (-not $sevenZip) { throw "7-Zip helper (7za.exe) not found in the repository" }
           Copy-Item $sevenZip "$payload/7za.exe" -Force
           $toolsArchive = Get-ChildItem -Recurse -Filter "tools.7z" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($toolsArchive) { Copy-Item $toolsArchive.FullName "$payload/tools.7z" -Force }
+          if (-not $toolsArchive) {
+            # No pre-built archive in the checkout: fetch the latest Tools release.
+            $toolsUrl = "https://github.com/${{ github.repository }}/releases/download/Tools/toolsv2.7z"
+            Invoke-WebRequest -Uri $toolsUrl -OutFile "tools.7z" -UseBasicParsing
+            $toolsArchive = Get-Item "tools.7z"
+          }
+          Copy-Item $toolsArchive.FullName "$payload/tools.7z" -Force
           if (Test-Path "firmwares") { Copy-Item "firmwares/*" "$payload/firmwares/" -Recurse -Force }
           & $iscc "/DAppVersion=$version" "installer/FutureAcademyLinkWizard.iss"
 
@@ -235,7 +232,6 @@ jobs:
           |----------|-------|
           | Windows (Executable) | FutureAcademy-${{ steps.ver.outputs.version }}.exe |
           | Windows (Install wizard) | FutureAcademy-win-${{ steps.ver.outputs.version }}-wizard-setup.exe |
-          | Windows | FutureAcademy-win-${{ steps.ver.outputs.version }}.zip |
           | macOS Apple Silicon | FutureAcademy-arm64-${{ steps.ver.outputs.version }}.zip |
           | macOS Intel | FutureAcademy-intel-${{ steps.ver.outputs.version }}.zip |
 
@@ -266,7 +262,6 @@ jobs:
           body_path: release-body.md
           files: |
             artifacts/FutureAcademy-${{ steps.ver.outputs.version }}.exe
-            artifacts/FutureAcademy-win-${{ steps.ver.outputs.version }}.zip
             artifacts/FutureAcademy-win-${{ steps.ver.outputs.version }}-wizard-setup.exe
             artifacts/FutureAcademy-arm64-${{ steps.ver.outputs.version }}.zip
             artifacts/FutureAcademy-intel-${{ steps.ver.outputs.version }}.zip

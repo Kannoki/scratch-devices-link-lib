@@ -194,16 +194,19 @@ fn platform_asset_name() -> &'static str {
 }
 
 /// Checks whether an asset filename matches the current platform for a given version.
-/// Supports both versioned ("FutureAcademy-win-2.1.18.zip", "FutureAcademy-win-v2.1.18.zip")
-/// and legacy unversioned ("FutureAcademy-win.zip").
+/// Supports the versioned executable ("FutureAcademy-win-2.1.18.exe"), the versioned zip
+/// ("FutureAcademy-win-2.1.18.zip", "FutureAcademy-win-v2.1.18.zip") and the legacy
+/// unversioned zip ("FutureAcademy-win.zip").
 fn is_platform_asset(asset_name: &str, version: &str) -> bool {
     let prefix = platform_asset_prefix();
     let version_trimmed = version.strip_prefix('v').unwrap_or(version);
+    let expected_versioned_exe = format!("{prefix}-{version_trimmed}.exe");
     let expected_versioned = format!("{prefix}-{version_trimmed}.zip");
     let expected_versioned_v = format!("{prefix}-v{version_trimmed}.zip");
     let legacy_unversioned = format!("{prefix}.zip");
 
-    asset_name == expected_versioned
+    asset_name == expected_versioned_exe
+        || asset_name == expected_versioned
         || asset_name == expected_versioned_v
         || asset_name == legacy_unversioned
 }
@@ -709,58 +712,59 @@ fn prepare_update_for_platform(archive_bytes: &[u8]) -> Result<PreparedUpdate, S
 
     let exe = current_exe();
     let parent = exe.parent().unwrap_or(Path::new("."));
+    let staging_path = parent.join(format!("{BIN_NAME}.new"));
 
-    let cursor = Cursor::new(archive_bytes);
-    let mut archive = match zip::ZipArchive::new(cursor) {
-        Ok(a) => a,
-        Err(e) => return Err(format!("Failed to open update zip: {e}")),
-    };
+    if archive_bytes.starts_with(b"PK\x03\x04") {
+        let cursor = Cursor::new(archive_bytes);
+        let mut archive = match zip::ZipArchive::new(cursor) {
+            Ok(a) => a,
+            Err(e) => return Err(format!("Failed to open update zip: {e}")),
+        };
 
-    // Find the binary inside the zip. It may be at the root or inside
-    // a directory — search all entries.
-    let bin_index = (0..archive.len()).find(|i| {
-        archive
-            .name_for_index(*i)
-            .map(|n| {
-                let name = n.replace('\\', "/");
-                name.ends_with(BIN_NAME) || name.ends_with(LEGACY_BIN_NAME)
-            })
-            .unwrap_or(false)
-    });
+        // Find the binary inside the zip. It may be at the root or inside
+        // a directory - search all entries.
+        let bin_index = (0..archive.len()).find(|i| {
+            archive
+                .name_for_index(*i)
+                .map(|n| {
+                    let name = n.replace('\\', "/");
+                    name.ends_with(BIN_NAME) || name.ends_with(LEGACY_BIN_NAME)
+                })
+                .unwrap_or(false)
+        });
 
-    let idx = match bin_index {
-        Some(i) => i,
-        None => {
-            return Err(format!("Binary '{BIN_NAME}' not found in update zip"));
-        }
-    };
-
-    let mut entry = match archive.by_index(idx) {
-        Ok(e) => e,
-        Err(e) => return Err(format!("Failed to read zip entry: {e}")),
-    };
-
-    // Stage next to the current exe as `.new`.
-    let staging_name = format!("{}.new", BIN_NAME);
-    let staging_path = parent.join(&staging_name);
-
-    // Write the extracted binary.
-    {
-        let file = match std::fs::File::create(&staging_path) {
-            Ok(f) => f,
-            Err(e) => {
-                return Err(format!("Failed to create staging file: {e}"));
+        let idx = match bin_index {
+            Some(i) => i,
+            None => {
+                return Err(format!("Binary '{BIN_NAME}' not found in update zip"));
             }
         };
-        let mut writer = BufWriter::new(file);
-        if let Err(e) = std::io::copy(&mut entry, &mut writer) {
-            let _ = std::fs::remove_file(&staging_path);
-            return Err(format!("Failed to extract binary: {e}"));
+
+        let mut entry = match archive.by_index(idx) {
+            Ok(e) => e,
+            Err(e) => return Err(format!("Failed to read zip entry: {e}")),
+        };
+
+        {
+            let file = match std::fs::File::create(&staging_path) {
+                Ok(f) => f,
+                Err(e) => {
+                    return Err(format!("Failed to create staging file: {e}"));
+                }
+            };
+            let mut writer = BufWriter::new(file);
+            if let Err(e) = std::io::copy(&mut entry, &mut writer) {
+                let _ = std::fs::remove_file(&staging_path);
+                return Err(format!("Failed to extract binary: {e}"));
+            }
+            if let Err(e) = writer.flush() {
+                let _ = std::fs::remove_file(&staging_path);
+                return Err(format!("Failed to flush binary: {e}"));
+            }
         }
-        if let Err(e) = writer.flush() {
-            let _ = std::fs::remove_file(&staging_path);
-            return Err(format!("Failed to flush binary: {e}"));
-        }
+    } else if let Err(e) = std::fs::write(&staging_path, archive_bytes) {
+        // A raw executable (the versioned release .exe) is staged as-is.
+        return Err(format!("Failed to stage update executable: {e}"));
     }
 
     tracing::info!(
@@ -969,6 +973,7 @@ mod tests {
         #[cfg(target_os = "windows")]
         {
             assert!(is_platform_asset("FutureAcademy-win.zip", "2.1.18"));
+            assert!(is_platform_asset("FutureAcademy-win-2.1.18.exe", "2.1.18"));
             assert!(is_platform_asset("FutureAcademy-win-2.1.18.zip", "2.1.18"));
             assert!(is_platform_asset("FutureAcademy-win-v2.1.18.zip", "2.1.18"));
             assert!(!is_platform_asset("FutureAcademy-win-2.1.17.zip", "2.1.18"));
