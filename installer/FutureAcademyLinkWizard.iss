@@ -76,14 +76,15 @@ Source: "..\dist\installer-payload\FutureAcademy.exe"; DestDir: "{app}"; Flags: 
 ; 7-Zip executable (used to extract the tools archive)
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: main
 
-; Tools archive (for post-install extraction)
-Source: "..\dist\installer-payload\tools.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: tools
+; Tools archive (for post-install extraction). Optional: a checkout without
+; the pre-built archive still produces a working wizard for the app itself.
+Source: "..\dist\installer-payload\tools.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Components: tools
 
 ; 7za.exe helper for tools extraction
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{tmp}"; DestName: "7za.exe"; Flags: deleteafterinstall; Components: tools
 
-; Firmwares
-Source: "..\dist\installer-payload\firmwares\*"; DestDir: "{app}\firmwares"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: firmwares
+; Firmwares (optional when the checkout has none)
+Source: "..\dist\installer-payload\firmwares\*"; DestDir: "{app}\firmwares"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist; Components: firmwares
 
 [Icons]
 ; Start Menu shortcuts
