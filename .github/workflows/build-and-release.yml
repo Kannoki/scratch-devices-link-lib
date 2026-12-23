@@ -114,6 +114,39 @@ jobs:
             dist/FutureAcademy-${{ steps.ver.outputs.version }}
           retention-days: 7
 
+      - name: Build install wizard (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $version = "${{ steps.ver.outputs.version }}"
+          $payload = "dist/installer-payload"
+          New-Item -ItemType Directory -Force "$payload/firmwares" | Out-Null
+          Copy-Item "shell/target/${{ matrix.rust_target }}/release/FutureAcademy.exe" "$payload/FutureAcademy.exe" -Force
+          if (Test-Path "shell/7za.exe") { Copy-Item "shell/7za.exe" "$payload/7za.exe" -Force }
+          if (Test-Path "shell/7zr.exe") { Copy-Item "shell/7zr.exe" "$payload/7zr.exe" -Force }
+          $toolsArchive = Get-ChildItem -Recurse -Filter "tools.7z" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($toolsArchive) { Copy-Item $toolsArchive.FullName "$payload/tools.7z" -Force }
+          if (Test-Path "firmwares") { Copy-Item "firmwares/*" "$payload/firmwares/" -Recurse -Force }
+          & $iscc "/DAppVersion=$version" "installer/FutureAcademyLinkWizard.iss"
+
+      - name: Upload install wizard (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FutureAcademy-wizard-${{ steps.ver.outputs.version }}
+          path: dist/*wizard-setup*.exe
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Package macOS distribution
         if: runner.os == 'macOS'
         shell: bash
@@ -200,6 +233,7 @@ jobs:
           | Platform | Asset |
           |----------|-------|
           | Windows (Executable) | FutureAcademy-${{ steps.ver.outputs.version }}.exe |
+          | Windows (Install wizard) | FutureAcademy-win-${{ steps.ver.outputs.version }}-wizard-setup.exe |
           | Windows | FutureAcademy-win-${{ steps.ver.outputs.version }}.zip |
           | macOS Apple Silicon | FutureAcademy-arm64-${{ steps.ver.outputs.version }}.zip |
           | macOS Intel | FutureAcademy-intel-${{ steps.ver.outputs.version }}.zip |
@@ -232,6 +266,7 @@ jobs:
           files: |
             artifacts/FutureAcademy-${{ steps.ver.outputs.version }}.exe
             artifacts/FutureAcademy-win-${{ steps.ver.outputs.version }}.zip
+            artifacts/FutureAcademy-win-${{ steps.ver.outputs.version }}-wizard-setup.exe
             artifacts/FutureAcademy-arm64-${{ steps.ver.outputs.version }}.zip
             artifacts/FutureAcademy-intel-${{ steps.ver.outputs.version }}.zip
           make_latest: true

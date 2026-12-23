@@ -25,6 +25,9 @@ $RemovePaths = @(
     "Arduino\.DS_Store",
     "Arduino\.vscode",
     "Arduino\staging\libraries",
+    # Download cache of arduino-cli (archives already unpacked into
+    # packages\): it is re-creatable and was over 2 GB.
+    "Arduino\staging\packages",
     "Arduino\package_rp2040_index.json",
     "Arduino\package_esp8266com_index.json",
     "Arduino\package_Maixduino_k210_dl_cdn_index.json",
@@ -83,12 +86,21 @@ $esp32LibsRoot = Join-Path $ToolsRoot "Arduino\packages\esp32\tools\esp32-arduin
 if (Test-Path $esp32LibsRoot) {
     Get-ChildItem -Path $esp32LibsRoot -Directory | ForEach-Object {
         $verName = $_.Name
-        foreach ($chip in @("esp32c6", "esp32h2", "esp32p4", "esp32s2")) {
+        foreach ($chip in @("esp32c5", "esp32c6", "esp32h2", "esp32p4", "esp32p4_es", "esp32s2", "esp32s31")) {
             $chipPath = Join-Path $_.FullName $chip
             if (Test-Path $chipPath) {
                 $RemovePaths += "Arduino\packages\esp32\tools\esp32-arduino-libs\$verName\$chip"
             }
         }
+    }
+}
+
+# Chip libraries at the top level of the ESP32 tools. Only the boards the app
+# flashes are shipped: esp32 (SRC Kit), esp32c3 (MicroPython), esp32s3.
+foreach ($chip in @("esp32c5", "esp32c6", "esp32h2", "esp32p4", "esp32p4_es", "esp32s2", "esp32s31")) {
+    $chipDir = "Arduino\packages\esp32\tools\$chip-libs"
+    if (Test-Path (Join-Path $ToolsRoot $chipDir)) {
+        $RemovePaths += $chipDir
     }
 }
 

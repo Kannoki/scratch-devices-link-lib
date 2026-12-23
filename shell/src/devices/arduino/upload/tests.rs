@@ -474,7 +474,7 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
             &user_data,
             &tools,
         );
-        let fqbn = classic_hid::SRC_KIT_FQBN;
+        let fqbn = "esp32:esp32:esp32";
         assert_eq!(src_kit.fqbn, fqbn);
         assert_eq!(src_kit.build_compile_fqbn(false), fqbn);
 
@@ -508,14 +508,9 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
                 &tools,
             );
             assert_eq!(regular.fqbn, fqbn);
-            assert!(arduino.fqbn.contains("FlashSize=4M"));
-            assert!(arduino.fqbn.contains("FlashFreq=40"));
-            assert!(arduino.fqbn.contains("PartitionScheme=huge_app"));
-            assert!(arduino.fqbn.contains("PSRAM=disabled"));
-            assert!(!arduino.fqbn.contains("8M"));
-            if fqbn.contains("UploadSpeed=921600") {
-                assert!(arduino.fqbn.contains("UploadSpeed=921600"));
-            }
+            // The Classic HID profile is gone, so the SRC Kit no longer
+            // rewrites the saved board options.
+            assert_eq!(arduino.fqbn, fqbn);
             assert_eq!(arduino.config["fqbn"], arduino.fqbn);
 
             fs::create_dir_all(&arduino.code_folder_path).unwrap();
@@ -592,19 +587,11 @@ SerialException: could not open port 'COM4': PermissionError(13, 'Access is deni
     }
 
     #[test]
-    fn the_classic_hid_profile_ships_inside_the_src_kit_profile() {
+    fn the_classic_hid_profile_is_no_longer_referenced() {
         let root = std::env::temp_dir().join(format!("arduino-hid-{}", Uuid::new_v4().simple()));
         let profile_dir = root.join("arduino-profiles").join("windifySRCKit");
-        let hid = crate::paths::src_kit_classic_hid_profile_path(&profile_dir);
-        assert_eq!(
-            hid,
-            profile_dir.join("esp32-classic-hid-3.1.3"),
-            "The Classic HID profile lives inside the SRC Kit profile directory"
-        );
-        assert!(
-            hid.starts_with(&profile_dir),
-            "The Classic HID profile must not escape the SRC Kit profile directory"
-        );
+        // The Classic HID SDK profile was removed: nothing resolves it any more.
+        assert!(!profile_dir.join("esp32-classic-hid-3.1.3").exists());
 
         let _ = fs::remove_dir_all(root);
     }

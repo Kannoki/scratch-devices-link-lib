@@ -2,10 +2,10 @@
 #define AppPublisher "Windify"
 #define AppURL "https://stem.windify.edu.vn/"
 #ifndef AppVersion
-  #define AppVersion "2.1.24-beta.1"
+  #define AppVersion "2.1.24"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "FutureAcademy-win-{#AppVersion}-wizard-setup"
+  #define OutputBaseFilename "FutureAcademy-win-" + AppVersion + "-wizard-setup"
 #endif
 
 [Setup]
@@ -35,7 +35,6 @@ DisableWelcomePage=no
 DisableDirPage=no
 DisableProgramGroupPage=no
 DisableReadyPage=no
-DisableReadyToInstallPage=no
 DisableFinishedPage=no
 ShowLanguageDialog=no
 
@@ -60,6 +59,11 @@ Name: "firmwares"; Description: "Device firmwares"; Types: full
 Name: "{app}"; Permissions: everyone-modify
 Name: "{commonstartup}"; Permissions: users-modify
 
+[UninstallDelete]
+; The Arduino toolchain lives outside {app}, so remove it explicitly.
+Type: filesandordirs; Name: "{code:GetToolsPath}"
+Type: dirifempty; Name: "{code:GetToolsParentPath}"
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "quicklaunchicon"; Description: "{cm:QuickLaunchIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked; OnlyBelowVersion: 6.1; Check: not IsAdminInstallMode
@@ -75,7 +79,6 @@ Source: "..\dist\installer-payload\7za.exe"; DestDir: "{app}"; Flags: ignorevers
 
 ; Tools archive (for post-install extraction)
 Source: "..\dist\installer-payload\tools.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: tools
-Source: "..\dist\installer-payload\classic-hid-profile.7z"; DestDir: "{tmp}"; Flags: deleteafterinstall; Components: tools
 
 ; 7za.exe helper for tools extraction
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{tmp}"; DestName: "7za.exe"; Flags: deleteafterinstall; Components: tools
@@ -98,7 +101,7 @@ Name: "{userappdata}\Microsoft\Internet Explorer\Quick Launch\{#AppName}"; Filen
 ; Installation path registry entries
 Root: HKLM; Subkey: "Software\Windify\Future Academy"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletekey; Components: main
 Root: HKLM; Subkey: "Software\Windify\Future Academy"; ValueType: string; ValueName: "Version"; ValueData: "{#AppVersion}"; Flags: uninsdeletekey; Components: main
-Root: HKLM; Subkey: "Software\Windify\Future Academy"; ValueType: string; ValueName: "ToolsPath"; ValueData: "C:\futureacademy\tools"; Flags: uninsdeletekey; Components: tools
+Root: HKLM; Subkey: "Software\Windify\Future Academy"; ValueType: string; ValueName: "ToolsPath"; ValueData: "{code:GetToolsPath}"; Flags: uninsdeletevalue; Components: tools
 
 ; App paths for command-line access
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\FutureAcademy.exe"; ValueType: string; ValueData: "{app}\FutureAcademy.exe"; Flags: uninsdeletekey; Components: main
@@ -109,6 +112,69 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\FutureA
 Filename: "{app}\FutureAcademy.exe"; Description: "{cm:LaunchAfterInstall}"; Tasks: launchapp; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  ToolsPage: TInputDirWizardPage;
+  ToolsPath: String;
+
+{ --------------------------------------------------------------------------
+  Tools folder location.
+  The Arduino toolchain is kept outside the application folder so it
+  survives app upgrades.
+  The default is C:\futureacademy\tools, which the shell also probes first.
+  -------------------------------------------------------------------------- }
+
+function GetToolsPath(Param: String): String;
+begin
+  { During uninstall the wizard never runs, so fall back to the registry
+    value written at install time (then to the default) instead of an
+    empty string, which must never reach [UninstallDelete]. }
+  if ToolsPath = '' then
+  begin
+    if not RegQueryStringValue(HKLM, 'Software\Windify\Future Academy', 'ToolsPath', ToolsPath) or
+       (ToolsPath = '') then
+      ToolsPath := ExpandConstant('{sd}\futureacademy\tools');
+  end;
+  Result := ToolsPath;
+end;
+
+function GetToolsParentPath(Param: String): String;
+begin
+  Result := ExtractFileDir(ToolsPath);
+end;
+
+procedure InitializeToolsPage;
+var
+  Existing: String;
+begin
+  ToolsPath := ExpandConstant('{sd}\futureacademy\tools');
+  { Keep an existing toolchain where it already is. }
+  if RegQueryStringValue(HKLM, 'Software\Windify\Future Academy', 'ToolsPath', Existing) and
+     (Existing <> '') then
+    ToolsPath := Existing;
+
+  ToolsPage := CreateInputDirPage(wpSelectComponents,
+    'Tools Folder',
+    'Where should the Arduino build tools be installed?',
+    'The build tools (Arduino CLI, ESP32/AVR cores and libraries) are shared by all ' +
+    'Future Academy versions, so they are installed outside the application folder.',
+    False, '');
+  ToolsPage.Add('');
+  ToolsPage.Values[0] := ToolsPath;
+end;
+
+function NextButtonClickTools(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (ToolsPage <> nil) and (CurPageID = ToolsPage.ID) then
+  begin
+    ToolsPath := ToolsPage.Values[0];
+    if Trim(ToolsPath) = '' then
+    begin
+      MsgBox('Please choose a folder for the build tools.', mbError, MB_OK);
+      Result := False;
+    end;
+  end;
+end;
 { --------------------------------------------------------------------------
   VC++ Redistributable 2015-2022 x64 detection and silent installation.
   esptool.exe (PyInstaller binary) requires VCRUNTIME140.dll and the
@@ -219,7 +285,7 @@ var
   RequiredLibs: TArrayOfString;
   I: Integer;
 begin
-  ToolsRoot := 'C:\futureacademy\tools';
+  ToolsRoot := ToolsPath;
   LibrariesRoot := ToolsRoot + '\Arduino\libraries';
   Result := False;
 
@@ -285,7 +351,7 @@ begin
   Result := False;
   SevenZip := ExpandConstant('{tmp}\7za.exe');
   Archive := ExpandConstant('{tmp}\tools.7z');
-  DestRoot := 'C:\futureacademy';
+  DestRoot := ExtractFileDir(ToolsPath);
 
   if not FileExists(SevenZip) then
   begin
@@ -344,6 +410,7 @@ procedure InitializeWizard;
 begin
   // Set default components based on install type
   WizardForm.StatusLabel.Caption := 'Click Next to continue...';
+  InitializeToolsPage;
 end;
 
 // Handle installation steps
@@ -375,7 +442,7 @@ end;
 // Custom Next button behavior
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
-  Result := True;
+  Result := NextButtonClickTools(CurPageID);
 end;
 
 // Handle completion

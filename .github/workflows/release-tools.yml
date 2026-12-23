@@ -127,6 +127,29 @@ jobs:
           "exe=$exe"           | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "tag=$tag"           | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      - name: Build install wizard (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $version = "${{ steps.meta_win.outputs.tag }}" -replace '^(tools-)?v', ''
+          $payload = "dist/installer-payload"
+          New-Item -ItemType Directory -Force "$payload/firmwares" | Out-Null
+          Copy-Item "shell/target/x86_64-pc-windows-msvc/release/FutureAcademy.exe" "$payload/FutureAcademy.exe" -Force
+          $toolsArchive = Get-ChildItem -Recurse -Filter "tools.7z" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($toolsArchive) { Copy-Item $toolsArchive.FullName "$payload/tools.7z" -Force }
+          & $iscc "/DAppVersion=$version" "installer/FutureAcademyLinkWizard.iss"
+          $wizard = Get-ChildItem "dist" -Filter "*wizard-setup*.exe" | Select-Object -First 1
+          if ($wizard) { "wizard=$($wizard.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append }
+
       # ── Upload ──────────────────────────────────────────────────────────────
       - name: Upload to release
         uses: softprops/action-gh-release@v2
@@ -139,3 +162,4 @@ jobs:
             ${{ steps.meta_unix.outputs.archive  || steps.meta_win.outputs.archive }}
             ${{ steps.meta_unix.outputs.checksum || steps.meta_win.outputs.checksum }}
             ${{ steps.meta_win.outputs.exe }}
+            ${{ steps.meta_win.outputs.wizard }}

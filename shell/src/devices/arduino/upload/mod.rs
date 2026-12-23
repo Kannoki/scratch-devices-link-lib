@@ -36,9 +36,6 @@ use crate::ansi;
 use crate::paths::resolve_tool_binary;
 use crate::devices::upload::{SendStd, UploadResult};
 
-#[path = "../../../../../compile-server/src/job/worker/classic_hid.rs"]
-mod classic_hid;
-
 pub struct Arduino {
     peripheral_path: String,
     /// Whether the port is the ESP32-S3 native USB (OTG) interface, captured
@@ -114,11 +111,6 @@ impl Arduino {
         let fqbn = match fqbn.as_str() {
             "esp32" => "esp32:esp32:esp32".to_owned(),
             _ => fqbn,
-        };
-        let fqbn = if src_kit_profile {
-            classic_hid::normalize_src_kit_fqbn(&fqbn)
-        } else {
-            fqbn
         };
         // Write the resolved string back so the rest of the logic sees a string.
         if let Some(obj) = config.as_object_mut() {
@@ -217,43 +209,15 @@ impl Arduino {
         } else {
             None
         };
-        let classic_hid = if self.src_kit_profile {
-            // The SRC Kit ships with the Classic HID SDK as its default
-            // toolchain, so the profile is selected for every sketch, not
-            // only for the ones that carry the legacy marker. That way the
-            // DualShock 4 works out of the box.
-            let profile_root = crate::paths::src_kit_classic_hid_profile_path(
-                &self.profile_dir(),
-            );
-            let sketchbook = self.profile_dir().join("sketchbook");
+        let sketchbook = self.profile_dir().join("sketchbook");
+        if self.src_kit_profile {
             fs::create_dir_all(&sketchbook).map_err(|error| error.to_string())?;
             crate::toolchain::write_arduino_config_with_user_dir(
                 &self.config_file_path,
                 &self.arduino_path,
                 &sketchbook,
             )?;
-            // The profile lives in the SRC Kit's own profile directory. The
-            // shared copy in the tools tree is the fallback for a machine
-            // where the installer has not placed the profile yet.
-            let roots = vec![
-                profile_root.clone(),
-                self.arduino_path.join("windify-classic-hid-3.1.3"),
-            ];
-            let profile = classic_hid::find_profile_at(&sketch_main, &self.fqbn, &roots)?;
-            if profile.is_none() {
-                return Err(format!(
-                    "The SRC Kit needs the Windify ESP32 Classic HID SDK (Arduino ESP32 3.1.3). Install the profile at {}.",
-                    profile_root.display()
-                ));
-            }
-            profile
-        } else {
-            classic_hid::profile_for_sketch(
-                &sketch_main,
-                &self.fqbn,
-                &self.arduino_path.join("windify-classic-hid-3.1.3"),
-            )?
-        };
+        }
 
         if !self.code_folder_path.exists() {
             fs::create_dir_all(&self.code_folder_path).map_err(|e| e.to_string())?;
@@ -345,26 +309,15 @@ impl Arduino {
             "--build-path".into(),
             self.build_path.as_os_str().to_owned(),
         ];
-        if classic_hid.is_none() {
-            args.extend([
-                OsString::from("--build-cache-path"),
-                self.build_cache_path.as_os_str().to_owned(),
-            ]);
-        }
+        args.extend([
+            OsString::from("--build-cache-path"),
+            self.build_cache_path.as_os_str().to_owned(),
+        ]);
         args.extend([
             "--config-file".into(),
-            classic_hid
-                .as_ref()
-                .map_or(self.config_file_path.as_path(), |profile| {
-                    profile.config.as_path()
-                })
-                .as_os_str()
-                .to_owned(),
+            self.config_file_path.as_os_str().to_owned(),
             self.code_folder_path.as_os_str().to_owned(),
         ]);
-        if let Some(profile) = classic_hid {
-            args.splice(3..3, [OsString::from("--build-property"), profile.sdk_property]);
-        }
 
         // Inject libraries (matches JS splice(3, ...) order, reversed loop).
         let mut extra_libs: Vec<PathBuf> = self.build_compile_library_paths();

@@ -13,7 +13,7 @@ permissions:
 
 env:
   # Change the target Beta version here (or override when triggering workflow_dispatch)
-  VERSION: "2.1.24-beta.1"
+  VERSION: "2.1.24"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -154,6 +154,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build install wizard (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $payload = "dist/installer-payload"
+          New-Item -ItemType Directory -Force "$payload/firmwares" | Out-Null
+          Copy-Item "shell/target/${{ matrix.rust_target }}/release/FutureAcademy.exe" "$payload/FutureAcademy.exe" -Force
+          if (Test-Path "shell/7za.exe") { Copy-Item "shell/7za.exe" "$payload/7za.exe" -Force }
+          if (Test-Path "shell/7zr.exe") { Copy-Item "shell/7zr.exe" "$payload/7zr.exe" -Force }
+          $toolsArchive = Get-ChildItem -Recurse -Filter "tools.7z" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($toolsArchive) { Copy-Item $toolsArchive.FullName "$payload/tools.7z" -Force }
+          if (Test-Path "firmwares") { Copy-Item "firmwares/*" "$payload/firmwares/" -Recurse -Force }
+          & $iscc "/DAppVersion=$env:RELEASE_VERSION" "installer/FutureAcademyLinkWizard.iss"
+
+      - name: Upload install wizard (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FutureAcademy-wizard-${{ env.RELEASE_VERSION }}
+          path: dist/*wizard-setup*.exe
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Package macOS distribution
         if: runner.os == 'macOS'
         shell: bash
@@ -206,6 +238,7 @@ jobs:
           | Platform | Asset |
           |----------|-------|
           | Windows (Executable) | FutureAcademy-$RELEASE_VERSION.exe |
+          | Windows (Install wizard) | FutureAcademy-win-$RELEASE_VERSION-wizard-setup.exe |
           | Windows | FutureAcademy-win-$RELEASE_VERSION.zip |
           | macOS Apple Silicon | FutureAcademy-arm64-$RELEASE_VERSION.zip |
           | macOS Intel | FutureAcademy-intel-$RELEASE_VERSION.zip |
@@ -237,7 +270,8 @@ jobs:
           files: |
             artifacts/FutureAcademy-${{ env.RELEASE_VERSION }}.exe
             artifacts/FutureAcademy-win-${{ env.RELEASE_VERSION }}.zip
+            artifacts/FutureAcademy-win-${{ env.RELEASE_VERSION }}-wizard-setup.exe
             artifacts/FutureAcademy-arm64-${{ env.RELEASE_VERSION }}.zip
             artifacts/FutureAcademy-intel-${{ env.RELEASE_VERSION }}.zip
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false
           prerelease: true

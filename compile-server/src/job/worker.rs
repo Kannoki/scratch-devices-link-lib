@@ -16,7 +16,6 @@ use uuid::Uuid;
 use crate::config::Config;
 use crate::job::{Job, ProgressEvent};
 
-mod classic_hid;
 
 /// Input payload sent by the client.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -130,11 +129,6 @@ pub async fn run_compile(
 
     // Extract main sketch & extra files.
     let raw_main = payload.main.unwrap_or_default();
-    let classic_hid = classic_hid::profile_for_sketch(
-        &raw_main,
-        &fqbn,
-        Path::new("/opt/windify/esp32-classic-hid-3.1.3"),
-    )?;
     let (cleaned_main, extracted_extra) = extract_windify_extra_files(&raw_main);
 
     let mut all_files = extracted_extra;
@@ -209,19 +203,12 @@ pub async fn run_compile(
         "--build-path".into(),
         build_dir.as_os_str().to_owned(),
     ];
-    if classic_hid.is_none() {
-        args.extend([
-            OsString::from("--build-cache-path"),
-            cache_dir.as_os_str().to_owned(),
-        ]);
-    }
+    args.extend([
+        OsString::from("--build-cache-path"),
+        cache_dir.as_os_str().to_owned(),
+    ]);
 
-    if let Some(profile) = classic_hid {
-        args.push("--config-file".into());
-        args.push(profile.config.into_os_string());
-        args.push("--build-property".into());
-        args.push(profile.sdk_property);
-    } else if let Some(ref cfg_file) = config.arduino_config_file {
+    if let Some(ref cfg_file) = config.arduino_config_file {
         if cfg_file.exists() {
             args.push("--config-file".into());
             args.push(cfg_file.as_os_str().to_owned());
@@ -354,11 +341,7 @@ fn resolve_fqbn(config: &Option<Value>) -> String {
             value.as_str().or_else(|| value.get(key).and_then(Value::as_str))
         })
         .unwrap_or("");
-    if cfg.get("libraryProfile").and_then(Value::as_str) == Some("windifySRCKit") {
-        classic_hid::normalize_src_kit_fqbn(fqbn)
-    } else {
-        fqbn.to_owned()
-    }
+    fqbn.to_owned()
 }
 
 fn extract_windify_extra_files(code: &str) -> (String, BTreeMap<String, String>) {
@@ -544,32 +527,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn src_kit_resolves_saved_8mb_config_to_the_4mb_baseline() {
+    fn src_kit_keeps_the_saved_board_config() {
         let saved = "esp32:esp32:esp32:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=enabled,UploadSpeed=460800";
         let config = Some(serde_json::json!({
             "fqbn": saved,
             "libraryProfile": "windifySRCKit",
         }));
-        let fqbn = resolve_fqbn(&config);
-        assert!(fqbn.contains("FlashSize=4M"));
-        assert!(fqbn.contains("PSRAM=disabled"));
-        assert!(fqbn.contains("UploadSpeed=460800"));
-        assert!(!fqbn.contains("8M"));
+        // The Classic HID profile was removed, so saved board options are no
+        // longer rewritten to its 4MB baseline.
+        assert_eq!(resolve_fqbn(&config), saved);
         assert_eq!(resolve_fqbn(&Some(serde_json::json!({"fqbn": saved}))), saved);
 
         let platform_config = Some(serde_json::json!({
             "fqbn": {"win32": "esp32", "darwin": "esp32", "linux": "esp32"},
             "libraryProfile": "windifySRCKit",
         }));
-        assert_eq!(resolve_fqbn(&platform_config), classic_hid::SRC_KIT_FQBN);
+        assert_eq!(resolve_fqbn(&platform_config), "esp32");
 
         let root = std::env::temp_dir().join(format!("manifest-src-kit-{}", Uuid::new_v4()));
         let build_dir = fake_build_dir(&root);
         let dest = root.join("artifacts");
         fs::create_dir_all(&dest).unwrap();
-        let manifest = collect_and_save_artifacts(&build_dir, &dest, &fqbn).unwrap();
-        assert_eq!(manifest.flash_size, "4MB");
-        assert_eq!(manifest.flash_freq, "40m");
+        let manifest = collect_and_save_artifacts(&build_dir, &dest, saved).unwrap();
+        assert_eq!(manifest.flash_size, "8MB");
+        assert_eq!(manifest.flash_freq, "80m");
         assert_eq!(manifest.chip, "esp32");
         fs::remove_dir_all(root).unwrap();
     }
