@@ -1,9 +1,16 @@
 //! Runtime path resolution. Port of `src/lib/runtime-paths.js`.
+//!
+//! This is the lowest layer of the crate: it only turns environment and
+//! filesystem facts into locations. It owns the Arduino CLI file name because
+//! that is a platform fact about the toolchain layout, and both the package
+//! validator and the installer need it without importing each other.
 
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
-use crate::toolchain::CLI_FILE;
+pub const CLI_FILE: &str = "arduino-cli.exe";
+#[cfg(not(windows))]
+pub const CLI_FILE: &str = "arduino-cli";
 
 #[cfg(windows)]
 const INSTALL_REGISTRY_KEY: &str = r"Software\Windify\Future Academy";

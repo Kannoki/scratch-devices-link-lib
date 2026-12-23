@@ -1,8 +1,9 @@
 //! Upload/flash subsystem. Ports `src/upload/arduino.js` and `src/upload/esp32.js`.
 
-pub mod arduino;
 pub mod esp32;
 pub mod limits;
+
+pub use esp32::Esp32;
 
 use std::process::Child;
 
@@ -38,6 +39,56 @@ pub fn kill_tree(child: &mut Child) {
         let _ = child.kill();
     }
 }
+
+pub(super) fn is_serial_port_open_error(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "could not open",
+        "can't open",
+        "cannot find the file specified",
+        "no such file",
+        "access is denied",
+        "permission denied",
+        "permissionerror",
+        "device or resource busy",
+        "cannot configure port",
+        "unknown error code 31",
+    ]
+    .iter()
+    .any(|n| lower.contains(n))
+        || (lower.contains("serial port ") && lower.contains(" not found"))
+}
+
+pub(crate) fn is_post_flash_reset_abort(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    // 1. Must have successfully verified the written flash data.
+    let verified = lower.contains("hash of data verified") || lower.contains("leaving...");
+    if !verified {
+        return false;
+    }
+
+    // 2. Must contain error signatures of post-reset port closing / abort on Windows (Win32 error 995, 1167, etc.)
+    let has_reset_indicator = lower.contains("hard resetting")
+        || lower.contains("rtc wdt")
+        || lower.contains("rts pin");
+
+    let has_abort_signature = lower.contains("oserror(22")
+        || lower.contains("995")
+        || lower.contains("the i/o operation has been aborted")
+        || lower.contains("cannot configure port")
+        || lower.contains("operation_aborted")
+        || lower.contains("1167")
+        || lower.contains("the device is not connected")
+        || lower.contains("permissionerror(13")
+        || lower.contains("clearcommerror failed")
+        || lower.contains("setcommstate failed")
+        || lower.contains("filenotfounderror")
+        || (lower.contains("could not open port") && lower.contains("access is denied"));
+
+    (has_reset_indicator && has_abort_signature)
+        || (lower.contains("hash of data verified") && has_abort_signature)
+}
+
 
 /// Configure a Command so the child becomes a process-group leader (Unix) or is
 /// spawned without a console window (Windows), enabling reliable tree-kill.

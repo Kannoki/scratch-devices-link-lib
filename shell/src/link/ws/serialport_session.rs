@@ -20,12 +20,12 @@ use crate::notification;
 use crate::paths;
 use crate::progress;
 use crate::serial::{self, DeviceInfo, OpenConfig, OpenPort};
-use crate::upload::arduino::Arduino;
-use crate::upload::esp32::Esp32;
-use crate::upload::UploadResult;
+use crate::devices::arduino::upload::Arduino;
+use crate::devices::upload::esp32::Esp32;
+use crate::devices::upload::UploadResult;
 use crate::usb_id;
-use crate::ws::session::{is_truthy, Session};
-use crate::AppState;
+use crate::link::ws::session::{is_truthy, Session};
+use crate::link::state::AppState;
 
 /// Events from the serial read thread to the actor.
 enum SerialEvent {
@@ -195,10 +195,10 @@ impl SerialportSession {
 
     async fn on_ws_message(&mut self, text: &str) {
         match Session::parse_inbound(text) {
-            Ok(crate::ws::session::Inbound::Request { method, params, id }) => {
+            Ok(crate::link::ws::session::Inbound::Request { method, params, id }) => {
                 self.did_receive_call(&method, params, id).await;
             }
-            Ok(crate::ws::session::Inbound::Response { id, result, error }) => {
+            Ok(crate::link::ws::session::Inbound::Response { id, result, error }) => {
                 self.session.handle_response(&id, result, error);
             }
             Err(msg) => {
@@ -266,6 +266,17 @@ impl SerialportSession {
             "uploadEsp32Bin" => {
                 self.upload_esp32_bin(&params).await;
                 self.session.send_response(&id, Value::Null, Value::Null);
+            }
+            "uploadMicroPython" => {
+                self.upload_micropython(&params).await;
+                self.session.send_response(&id, Value::Null, Value::Null);
+            }
+            "getMicroPythonTargets" => {
+                self.session.send_response(
+                    &id,
+                    crate::devices::micropython::Target::catalog(),
+                    Value::Null,
+                );
             }
             "scanDevices" => {
                 // resolves later via the accumulator; store responder id.
@@ -1464,6 +1475,99 @@ impl SerialportSession {
         self.tool_abort = None;
     }
 
+    /// Flash MicroPython firmware for the selected ESP32-family board.
+    async fn upload_micropython(&mut self, params: &Value) {
+        let path = match self.current_peripheral_path() {
+            Some(p) => p,
+            None => {
+                self.send_upload_error(
+                    "uploadMicroPython requires a connected serial peripheral",
+                );
+                return;
+            }
+        };
+        if let Some(ctx) = self.scan.take() {
+            self.session.send_response(
+                &ctx.responder,
+                Value::Null,
+                json!("Scan aborted: MicroPython flash starting"),
+            );
+        }
+
+        self.emit_set_upload_abort_enabled(true);
+        self.tool_active = true;
+        notification::notify_upload_start(&path, "Đang nạp firmware MicroPython...");
+        let abort = Arc::new(AtomicBool::new(false));
+        self.tool_abort = Some(abort.clone());
+        let out = self.session.out().clone();
+        let user_data = self.user_data_path.clone();
+        let tools = self.tools_path.clone();
+        let cfg = params.clone();
+
+        self.sendstd(&format!("{}Disconnect serial port\n", ansi::CLEAR), None);
+        let _ = self.disconnect(false).await;
+        #[cfg(windows)]
+        {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = serial::wait_for_port_release(&path, Duration::from_millis(800)).await;
+        }
+
+        let flash_sp = progress::Spinner::new("Flashing MicroPython…");
+        let flash_res = run_micropython_flash(
+            out.clone(),
+            &path,
+            cfg,
+            &user_data,
+            &tools,
+            abort.clone(),
+        )
+        .await;
+        drop(flash_sp);
+
+        match flash_res {
+            Ok(flash_code) => {
+                let reconnect_sp = progress::Spinner::new_dim("Reconnecting after flash…");
+                match self.connect_after_flash_with_retries().await {
+                    Ok(()) => {
+                        drop(reconnect_sp);
+                        self.resume_read_after_flash_reconnect();
+                    }
+                    Err(e) => {
+                        reconnect_sp.finish_warn(&format!("Reconnect failed: {}", e));
+                        self.sendstd(
+                            &format!(
+                                "{}[micropython] reconnect after flash failed: {}\n",
+                                ansi::YELLOW_DARK, e
+                            ),
+                            None,
+                        );
+                        self.session.send_notification("peripheralUnplug", None);
+                    }
+                }
+                if flash_code == UploadResult::Aborted {
+                    notification::notify_upload_aborted(&path);
+                } else {
+                    notification::notify_upload_success(&path);
+                }
+                self.session.send_notification(
+                    "uploadSuccess",
+                    Some(json!({
+                        "aborted": flash_code == UploadResult::Aborted,
+                        "kind": "micropython",
+                    })),
+                );
+            }
+            Err(e) => {
+                notification::notify_upload_error(&path, &e);
+                self.send_upload_error(&e);
+                self.session.send_notification("peripheralUnplug", None);
+            }
+        }
+        self.emit_set_upload_abort_enabled(false);
+        self.tool_active = false;
+        self.tool_abort = None;
+    }
+
     /// Port of `_syncUploadPortFromTool` (the tool reports the resolved path).
     async fn sync_upload_port(&mut self, resolved_path: &str) {
         if resolved_path.is_empty() || self.peripheral_params.is_none() {
@@ -1676,8 +1780,26 @@ async fn run_esp32_flash(
     .map_err(|e| e.to_string())?
 }
 
-/// Bridge the session abort flag → the tool's own abort flag.
-/// When called from within a tokio runtime (including spawn_blocking threads),
+async fn run_micropython_flash(
+    out: UnboundedSender<String>,
+    path: &str,
+    config: Value,
+    user_data: &std::path::Path,
+    tools: &std::path::Path,
+    abort: Arc<AtomicBool>,
+) -> Result<UploadResult, String> {
+    let path = path.to_string();
+    let user_data = user_data.to_path_buf();
+    let tools = tools.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut send = make_sendstd(out);
+        crate::devices::micropython::run_micropython(&path, config, &user_data, &tools, abort, &mut send)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Bridge the session abort flag → the tool's own abort flag./// When called from within a tokio runtime (including spawn_blocking threads),
 /// spawns a lightweight async task. Otherwise falls back to a dedicated OS thread.
 fn spawn_abort_bridge(external: Arc<AtomicBool>, tool: Arc<AtomicBool>) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {

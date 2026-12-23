@@ -77,12 +77,13 @@ if (Test-Path $avrHardwareRoot) {
 # Removable ESP32 Arduino libs
 #
 # The esp32 folder is NOT pruned: the SRC Kit runs on the ESP32 classic, so
-# the classic libraries are a shipping target.
+# the classic libraries are a shipping target. esp32c3 is kept because
+# MicroPython flashing targets the ESP32-C3.
 $esp32LibsRoot = Join-Path $ToolsRoot "Arduino\packages\esp32\tools\esp32-arduino-libs"
 if (Test-Path $esp32LibsRoot) {
     Get-ChildItem -Path $esp32LibsRoot -Directory | ForEach-Object {
         $verName = $_.Name
-        foreach ($chip in @("esp32c3", "esp32c6", "esp32h2", "esp32p4", "esp32s2")) {
+        foreach ($chip in @("esp32c6", "esp32h2", "esp32p4", "esp32s2")) {
             $chipPath = Join-Path $_.FullName $chip
             if (Test-Path $chipPath) {
                 $RemovePaths += "Arduino\packages\esp32\tools\esp32-arduino-libs\$verName\$chip"

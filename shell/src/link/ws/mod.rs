@@ -12,8 +12,8 @@ use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc::unbounded_channel;
 
-use crate::ws::serialport_session::SerialportSession;
-use crate::AppState;
+use crate::link::state::AppState;
+use crate::link::ws::serialport_session::SerialportSession;
 
 /// Legacy WS routes that map to the serialport session.
 pub const SERIALPORT_ROUTES: [&str; 4] = [

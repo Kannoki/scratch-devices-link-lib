@@ -261,10 +261,7 @@ mod tests {
     fn a_complete_install_is_recognised() {
         let root = std::env::temp_dir().join(format!(
             "classic-hid-profile-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            uuid::Uuid::new_v4().simple()
         ));
         fs::create_dir_all(root.join("arduino-data/packages/esp32/hardware/esp32/3.1.3")).unwrap();
         fs::create_dir_all(root.join("esp32/lib")).unwrap();

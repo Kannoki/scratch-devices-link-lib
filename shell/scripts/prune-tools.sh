@@ -108,10 +108,11 @@ fi
 # Find removable ESP32 lib targets
 #
 # The esp32 folder is NOT pruned: the SRC Kit runs on the ESP32 classic, so
-# the classic libraries are a shipping target.
+# the classic libraries are a shipping target. esp32c3 is kept because
+# MicroPython flashing targets the ESP32-C3.
 if [[ -d "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp32-arduino-libs" ]]; then
     for version_dir in "$TOOLS_ROOT/Arduino/packages/esp32/tools/esp32-arduino-libs"/*/; do
-        for chip in esp32c3 esp32c6 esp32h2 esp32p4 esp32s2; do
+        for chip in esp32c6 esp32h2 esp32p4 esp32s2; do
             if [[ -d "${version_dir}${chip}" ]]; then
                 REL_PATH="Arduino/packages/esp32/tools/esp32-arduino-libs/$(basename "$version_dir")/$chip"
                 REMOVE_PATHS+=("$REL_PATH")

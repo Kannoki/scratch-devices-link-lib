@@ -10,19 +10,17 @@
 
 mod ansi;
 mod autostart;
-mod download;
+mod devices;
 mod instance;
 mod library_sync;
+mod link;
 mod notification;
 mod paths;
 mod progress;
 mod serial;
-mod server;
 mod toolchain;
 mod update;
-mod upload;
 mod usb_id;
-mod ws;
 
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -38,7 +36,7 @@ use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::{TrayIconBuilder, TrayIconEvent};
 
-pub use server::AppState;
+pub use link::AppState;
 
 const ICON_PNG: &[u8] = include_bytes!("../../assets/logo.png");
 const STATUS_URL: &str = "http://127.0.0.1:11337/status";
@@ -518,7 +516,7 @@ fn start_runtime() {
                         let tools_clone = tools_setup.clone();
                         let user_data_clone = app_setup.user_data_path.clone();
                         if let Err(e) = tokio::task::spawn_blocking(move || {
-                            upload::arduino::init_cli_environment(
+                            devices::arduino::init_cli_environment(
                                 &tools_clone,
                                 &user_data_clone,
                             );
@@ -538,7 +536,7 @@ fn start_runtime() {
                 let tools_clone = tools_path.clone();
                 let user_data_clone = app.user_data_path.clone();
                 let cli_init = tokio::task::spawn_blocking(move || {
-                    upload::arduino::init_cli_environment(
+                    devices::arduino::init_cli_environment(
                         &tools_clone,
                         &user_data_clone,
                     );
@@ -553,7 +551,7 @@ fn start_runtime() {
             }
 
             // Serve forever (with EADDRINUSE same-server retry).
-            if let Err(e) = server::start(app).await {
+            if let Err(e) = link::server::start(app).await {
                 tracing::error!("[link] server error: {}", e);
             }
         });
