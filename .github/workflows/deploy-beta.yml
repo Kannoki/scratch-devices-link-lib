@@ -170,8 +170,9 @@ jobs:
           $payload = "dist/installer-payload"
           New-Item -ItemType Directory -Force "$payload/firmwares" | Out-Null
           Copy-Item "shell/target/${{ matrix.rust_target }}/release/FutureAcademy.exe" "$payload/FutureAcademy.exe" -Force
-          if (Test-Path "shell/7za.exe") { Copy-Item "shell/7za.exe" "$payload/7za.exe" -Force }
-          if (Test-Path "shell/7zr.exe") { Copy-Item "shell/7zr.exe" "$payload/7zr.exe" -Force }
+          $sevenZip = @("shell/7za.exe", "tmp/7zr.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $sevenZip) { throw "7-Zip helper (7za.exe) not found in the repository" }
+          Copy-Item $sevenZip "$payload/7za.exe" -Force
           $toolsArchive = Get-ChildItem -Recurse -Filter "tools.7z" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($toolsArchive) { Copy-Item $toolsArchive.FullName "$payload/tools.7z" -Force }
           if (Test-Path "firmwares") { Copy-Item "firmwares/*" "$payload/firmwares/" -Recurse -Force }

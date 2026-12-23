@@ -73,8 +73,7 @@ Name: "launchapp"; Description: "{cm:LaunchAfterInstall}"; GroupDescription: "Ad
 ; Main executable
 Source: "..\dist\installer-payload\FutureAcademy.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: main
 
-; 7-Zip executables
-Source: "..\dist\installer-payload\7zr.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: main
+; 7-Zip executable (used to extract the tools archive)
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{app}"; Flags: ignoreversion; Components: main
 
 ; Tools archive (for post-install extraction)
