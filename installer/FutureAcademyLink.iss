@@ -47,7 +47,6 @@ Source: "..\dist\installer-payload\app\*"; DestDir: "{app}"; Flags: ignoreversio
 #else
 Source: "..\dist\installer-payload\Future Academy Link.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\installer-payload\FutureAcademy.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\dist\installer-payload\7zr.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\installer-payload\7za.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\installer-payload\firmwares\*"; DestDir: "{app}\firmwares"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
