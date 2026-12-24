@@ -1,5 +1,25 @@
 # Future Academy — Release Notes
 
+## Version 2.1.24
+
+Windows local hardware link server for [Windify Block](https://stem.windify.edu.vn/).
+
+### Features
+
+- MicroPython support: flash MicroPython firmware to ESP32, ESP32-C3 and ESP32-WROOM-1 boards, with per-target offsets, flash geometry and on-demand firmware download.
+- Generalized esptool flashing: arbitrary multi-part images (bootloader, partition table, app) can be staged and written for any target chip.
+
+### Changes
+
+- Remove the Classic HID SDK profile. DualShock 4 support through the ESP32 3.1.3 Classic HID toolchain is no longer available, and the SRC Kit now builds with the saved board options instead of a forced 4MB baseline.
+
+### Improvements
+
+- Install wizard: a Tools Folder page lets you choose where the Arduino toolchain is installed, and uninstalling now removes the tools folder.
+- Windows releases ship the bare `.exe` and the install wizard; the Windows `.zip` bundle is no longer produced. The updater accepts the versioned `.exe` (older releases' zips still work).
+- Rename the CI workflows to `deploy-beta`, `build-and-release` and `release-tools`, and build the install wizard from all three.
+- Prune unused ESP32 chip libraries and the arduino-cli download cache from the tools tree.
+
 ## Version 2.1.23-beta.1
 
 Windows local hardware link server for [Windify Block](https://stem.windify.edu.vn/).
