@@ -38,6 +38,8 @@ pub const POST_FLASH_OPEN_UNPLUG_GRACE_MS: u64 = if cfg!(target_os = "windows") 
 } else {
     8000
 };
+/// How long RTS is held to reset an ESP32.
+pub const ESP32_RESET_HOLD_MS: u64 = 100;
 pub const TRANSIENT_RECONNECT_ATTEMPTS: u32 = 12;
 pub const TRANSIENT_RECONNECT_DELAY_MS: u64 = if cfg!(target_os = "windows") {
     500
@@ -343,6 +345,19 @@ impl OpenPort {
         Ok(data.len())
     }
 
+    /// Hold (`true`) or release (`false`) an ESP32 in reset through RTS/DTR.
+    ///
+    /// RTS must be written before DTR: Windows `usbser.sys` only sends an RTS
+    /// change to native USB chips along with the next DTR write.
+    pub fn set_esp32_reset(&mut self, reset: bool) -> Result<(), String> {
+        self.inner
+            .write_request_to_send(reset)
+            .map_err(|e| e.to_string())?;
+        self.inner
+            .write_data_terminal_ready(false)
+            .map_err(|e| e.to_string())
+    }
+
     /// Live baud-rate change + re-apply rts/dtr. Port of `updateBaudrate`.
     pub fn update_baud(&mut self, baud: u32, rts: bool, dtr: bool) -> Result<(), String> {
         self.inner.set_baud_rate(baud).map_err(|e| e.to_string())?;
@@ -354,6 +369,14 @@ impl OpenPort {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+/// True when the upload config targets an ESP32 board. `fqbn` is either a string
+/// or a per-platform object, so match on its serialized form.
+pub fn is_esp32_config(config: &serde_json::Value) -> bool {
+    config
+        .get("fqbn")
+        .is_some_and(|fqbn| fqbn.to_string().contains("esp32:"))
 }
 
 /// Match the best reconnect device from a pre-enumerated device list.
@@ -589,6 +612,17 @@ mod tests {
         assert_eq!(com_num("/dev/ttyUSB0"), 0);
         assert_eq!(com_num("/dev/ttyACM1"), 1);
         assert_eq!(com_num(""), -1);
+    }
+
+    #[test]
+    fn detects_esp32_upload_configs() {
+        use serde_json::json;
+        assert!(is_esp32_config(&json!({"fqbn": "esp32:esp32:esp32s3"})));
+        assert!(is_esp32_config(
+            &json!({"fqbn": {"win32": "esp32:esp32:esp32:FlashMode=dio"}})
+        ));
+        assert!(!is_esp32_config(&json!({"fqbn": "arduino:avr:uno"})));
+        assert!(!is_esp32_config(&json!({})));
     }
 
     #[test]
