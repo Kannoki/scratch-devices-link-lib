@@ -1121,6 +1121,39 @@ impl SerialportSession {
         Err(last_err)
     }
 
+    /// Restart the sketch once the port is open again. The chip boots as soon as
+    /// flashing ends, seconds before the port is reopened, so everything it
+    /// prints at startup would otherwise be lost until a manual reset.
+    async fn restart_esp32_after_flash(&mut self) {
+        let result = async {
+            self.with_open_port(|port| port.set_esp32_reset(true))?;
+            tokio::time::sleep(Duration::from_millis(serial::ESP32_RESET_HOLD_MS)).await;
+            self.with_open_port(|port| port.set_esp32_reset(false))
+        }
+        .await;
+        if let Err(e) = result {
+            // The upload itself succeeded, so only report it.
+            tracing::warn!("[serialport] restart after flash failed: {}", e);
+            self.sendstd(
+                &format!(
+                    "{}[serialport] Could not restart the board: {}. Press its reset button to see startup output.\n",
+                    ansi::YELLOW_DARK,
+                    e
+                ),
+                None,
+            );
+        }
+    }
+
+    fn with_open_port<T>(
+        &self,
+        action: impl FnOnce(&mut OpenPort) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let handle = self.serial.as_ref().ok_or("not open")?;
+        let mut guard = handle.port.lock().map_err(|_| "port lock poisoned")?;
+        action(guard.as_mut().ok_or("not open")?)
+    }
+
     fn resume_read_after_flash_reconnect(&mut self) {
         self.is_read = true;
         self.sendstd(
@@ -1235,7 +1268,12 @@ impl SerialportSession {
                         match self.connect_after_flash_with_retries().await {
                             Ok(()) => {
                                 drop(reconnect_sp);
-                                self.resume_read_after_flash_reconnect()
+                                self.resume_read_after_flash_reconnect();
+                                if flash_code == UploadResult::Success
+                                    && serial::is_esp32_config(&config)
+                                {
+                                    self.restart_esp32_after_flash().await;
+                                }
                             }
                             Err(e) => {
                                 reconnect_sp.finish_warn(&format!("Reconnect failed: {}", e));
