@@ -223,19 +223,29 @@ pub fn resolve_tools_path(base_dir: &Path) -> PathBuf {
         }
     }
 
+    // Windows: a toolchain provided by the install wizard wins, wherever the app
+    // itself lives. Checking the protected directory first made an app in
+    // Program Files ignore it and download a second copy.
+    #[cfg(windows)]
+    {
+        let registered = read_install_registry()
+            .and_then(|(_, tools)| tools)
+            .map(PathBuf::from);
+        let fixed = PathBuf::from(r"C:\futureacademy\tools");
+        for tools in registered.into_iter().chain([fixed]) {
+            if tools.join("Arduino").join(CLI_FILE).exists() {
+                return tools;
+            }
+        }
+    }
+
     // Inside an .app (or protected dir): use user-data/tools so writes never land in the bundle.
     if is_installed_in_protected_dir(base_dir) {
         return resolve_user_data_path(base_dir).join("tools");
     }
 
-    // Windows: use the fixed C:\futureacademy\tools location.
     #[cfg(windows)]
     {
-        let futureacademy_tools = PathBuf::from(r"C:\futureacademy\tools");
-        if futureacademy_tools.join("Arduino").join(CLI_FILE).exists() {
-            return futureacademy_tools;
-        }
-
         // Portable build: tools/ next to the executable (must exist).
         let local_tools = base_dir.join("tools");
         let local_cli = resolve_tool_binary(&local_tools, "Arduino/arduino-cli");

@@ -11,7 +11,9 @@ use std::time::Duration;
 use super::Arduino;
 use crate::ansi;
 use crate::serial;
-use crate::devices::upload::{configure_killable, SendStd, UploadResult};
+use crate::devices::upload::{
+    configure_killable, esptool_word, is_esptool_v5, SendStd, UploadResult,
+};
 
 impl Arduino {
     // ── flash ──────────────────────────────────────────────────────────────
@@ -250,8 +252,9 @@ impl Arduino {
             "esp32s3"
         };
         let chip = self.cfg_str("espChip", chip_default);
-        let before = self.cfg_str("espBefore", "default_reset");
-        let after = self.cfg_str("espAfter", "hard_reset");
+        let v5 = is_esptool_v5(&esptool);
+        let before = esptool_word(v5, &self.cfg_str("espBefore", "default_reset"));
+        let after = esptool_word(v5, &self.cfg_str("espAfter", "hard_reset"));
         let low_baud: u64 = 115200;
         let first_baud = self
             .config
@@ -271,7 +274,7 @@ impl Arduino {
                 before.clone(),
                 "--after".to_string(),
                 after.clone(),
-                "erase_flash".to_string(),
+                esptool_word(v5, "erase_flash"),
             ];
             if is_retry {
                 sendstd(

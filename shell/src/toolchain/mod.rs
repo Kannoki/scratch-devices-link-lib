@@ -44,7 +44,8 @@ pub fn check_toolchain(tools_path: &Path) -> (bool, PathBuf) {
     if let Err(error) = package::repair_executable_permissions(tools_path) {
         tracing::warn!("[tools] startup permission repair failed: {error}");
     }
-    (package::validate_toolchain(tools_path).is_ready(), cli)
+    let current = package::outdated_core(tools_path).is_none();
+    (current && package::validate_toolchain(tools_path).is_ready(), cli)
 }
 
 pub const BOARD_MANAGER_URLS: &[&str] = &[

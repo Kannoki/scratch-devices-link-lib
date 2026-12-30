@@ -2,10 +2,10 @@
 #define AppPublisher "Windify"
 #define AppURL "https://stem.windify.edu.vn/"
 #ifndef AppVersion
-  #define AppVersion "2.1.24"
+  #define AppVersion "2.1.25"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "FutureAcademy-win-2.1.24-setup"
+  #define OutputBaseFilename "FutureAcademy-win-2.1.25-setup"
 #endif
 
 [Setup]

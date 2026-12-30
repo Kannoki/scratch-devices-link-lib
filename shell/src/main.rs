@@ -12,6 +12,7 @@ mod ansi;
 mod autostart;
 mod devices;
 mod instance;
+mod legacy;
 mod library_sync;
 mod link;
 mod notification;
@@ -405,6 +406,9 @@ fn start_runtime() {
             .build()
             .expect("failed to build tokio runtime");
         RT_HANDLE.set(rt.handle().clone()).ok();
+        // Must finish before the tools path is resolved: it may remove an old
+        // install and its toolchain.
+        legacy::cleanup_on_first_open();
         rt.block_on(async {
             // Path resolution (port of start-link-server.js).
             let base_dir = paths::resolve_runtime_base_dir();
@@ -591,7 +595,20 @@ fn main() {
 
     // Acquire before starting the runtime or tool installer. A second launch
     // exits quietly and leaves the existing tray process untouched.
-    let _instance_guard = match instance::acquire() {
+    let mut acquired = instance::acquire();
+    if matches!(acquired, Ok(instance::AcquireOutcome::AlreadyRunning))
+        && legacy::stop_older_instance()
+    {
+        // The OS releases the old process's lock shortly after it dies.
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(250));
+            acquired = instance::acquire();
+            if !matches!(acquired, Ok(instance::AcquireOutcome::AlreadyRunning)) {
+                break;
+            }
+        }
+    }
+    let _instance_guard = match acquired {
         Ok(instance::AcquireOutcome::Acquired(guard)) => Some(guard),
         Ok(instance::AcquireOutcome::AlreadyRunning) => {
             tracing::info!("[link] another Future Academy Link instance is already running");

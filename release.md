@@ -1,5 +1,20 @@
 # Future Academy — Release Notes
 
+## Version 2.1.25
+
+Windows local hardware link server for [Windify Block](https://stem.windify.edu.vn/).
+
+### Changes
+
+- Windows now uses the ESP32 Arduino core 4.0.0 toolchain (esp-x32 2512, esptool 5.3.1) everywhere: the app downloads the same `toolsv2.7z` package the install wizard ships.
+- On first open, the app stops and removes older Link versions. Uninstalling an older installed copy asks for administrator permission.
+
+### Bug Fixes
+
+- Replace an old ESP32 core instead of extracting the new one over it, which left two cores and two Xtensa compilers side by side. Extra Arduino libraries are kept, and a failed upgrade keeps the old tools.
+- An app installed in Program Files now uses the toolchain from the install wizard instead of downloading a second copy.
+- Use esptool v5 command names, and read its decimal progress (12.5% was shown as 5%).
+
 ## Version 2.1.24
 
 Windows local hardware link server for [Windify Block](https://stem.windify.edu.vn/).

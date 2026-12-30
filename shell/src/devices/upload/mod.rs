@@ -90,6 +90,64 @@ pub(crate) fn is_post_flash_reset_abort(text: &str) -> bool {
 }
 
 
+/// True for esptool v5 and later, judged by its version folder
+/// (`esptool_py/5.3.1/esptool.exe`). v5 renamed commands, options and reset
+/// modes from `write_flash` to `write-flash` style; v4 only accepts the former.
+pub fn is_esptool_v5(esptool: &std::path::Path) -> bool {
+    esptool
+        .parent()
+        .and_then(|dir| dir.file_name()?.to_str())
+        .and_then(|version| version.split('.').next()?.parse::<u32>().ok())
+        .is_some_and(|major| major >= 5)
+}
+
+/// Spell a v4 esptool word the way the selected esptool expects it.
+pub fn esptool_word(v5: bool, word: &str) -> String {
+    if v5 {
+        word.replace('_', "-")
+    } else {
+        word.to_string()
+    }
+}
+
+/// The last `NN%` or `NN.N%` in `text` as a 0..=1 fraction. esptool v4 prints
+/// whole percentages, v5 prints one decimal.
+pub fn last_percent(text: &str) -> Option<f64> {
+    text.match_indices('%').rev().find_map(|(end, _)| {
+        let head = text[..end].trim_end_matches(' ');
+        let number = head.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let percent: f64 = head[number.len()..].parse().ok()?;
+        Some((percent / 100.0).clamp(0.0, 1.0))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn reads_progress_from_both_esptool_generations() {
+        assert_eq!(last_percent("Writing at 0x00010000... (12 %)"), Some(0.12));
+        assert_eq!(
+            last_percent("\rWriting at 0x00010000 [===>      ]  12.5% 100/800 bytes... "),
+            Some(0.125)
+        );
+        assert_eq!(last_percent("[====] 100.0%"), Some(1.0));
+        assert_eq!(last_percent("50% of %"), Some(0.5));
+        assert_eq!(last_percent("Connecting..."), None);
+    }
+
+    #[test]
+    fn spells_arguments_for_the_installed_esptool() {
+        let v5 = is_esptool_v5(Path::new("esptool_py/5.3.1/esptool"));
+        let v4 = is_esptool_v5(Path::new("esptool_py/4.9.dev3/esptool"));
+        assert!(v5 && !v4 && !is_esptool_v5(Path::new("esptool")));
+        assert_eq!(esptool_word(v5, "--flash_mode"), "--flash-mode");
+        assert_eq!(esptool_word(v4, "write_flash"), "write_flash");
+    }
+}
+
 /// Configure a Command so the child becomes a process-group leader (Unix) or is
 /// spawned without a console window (Windows), enabling reliable tree-kill.
 pub fn configure_killable(cmd: &mut std::process::Command) {

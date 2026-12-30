@@ -232,7 +232,7 @@ fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// Returns `true` if `remote` is strictly newer than `local` (semver comparison).
-fn is_newer(local: &str, remote: &str) -> bool {
+pub(crate) fn is_newer(local: &str, remote: &str) -> bool {
     match (parse_version(local), parse_version(remote)) {
         (Some(l), Some(r)) => r > l,
         _ => false,
