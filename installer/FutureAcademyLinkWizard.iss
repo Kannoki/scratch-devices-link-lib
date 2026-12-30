@@ -2,8 +2,11 @@
 #define AppPublisher "Windify"
 #define AppURL "https://stem.windify.edu.vn/"
 #ifndef AppVersion
-  #define AppVersion "2.1.24"
+  #define AppVersion "2.1.25"
 #endif
+; ESP32 Arduino core inside tools.7z. Keep in step with MIN_ESP32_CORE in
+; shell/src/toolchain/package.rs.
+#define Esp32Core "4.0.0"
 #ifndef OutputBaseFilename
   #define OutputBaseFilename "FutureAcademy-win-" + AppVersion + "-wizard-setup"
 #endif
@@ -115,6 +118,7 @@ Filename: "{app}\FutureAcademy.exe"; Description: "{cm:LaunchAfterInstall}"; Tas
 var
   ToolsPage: TInputDirWizardPage;
   ToolsPath: String;
+  PreviousAppDir: String;
 
 { --------------------------------------------------------------------------
   Tools folder location.
@@ -172,7 +176,12 @@ begin
     begin
       MsgBox('Please choose a folder for the build tools.', mbError, MB_OK);
       Result := False;
-    end;
+    end
+    { The archive holds a top-level "tools" folder, so the path must end in it. }
+    else if CompareText(ExtractFileName(RemoveBackslashUnlessRoot(ToolsPath)), 'tools') <> 0 then
+      ToolsPath := AddBackslash(ToolsPath) + 'tools'
+    else
+      ToolsPath := RemoveBackslashUnlessRoot(ToolsPath);
   end;
 end;
 { --------------------------------------------------------------------------
@@ -277,70 +286,70 @@ begin
   end;
 end;
 
-// Check if tools need extraction
+// Extract unless the only ESP32 core present is the one in this installer.
+// An old core has to go: extracting over it would leave both side by side.
 function ShouldExtractToolsInternal: Boolean;
 var
-  ToolsRoot: String;
-  LibrariesRoot: String;
-  RequiredLibs: TArrayOfString;
-  I: Integer;
+  Cores: String;
+  Found: TFindRec;
 begin
-  ToolsRoot := ToolsPath;
-  LibrariesRoot := ToolsRoot + '\Arduino\libraries';
-  Result := False;
+  Result := True;
+  Cores := ToolsPath + '\Arduino\packages\esp32\hardware\esp32';
 
-  // First install or broken tools folder: always extract
-  if not FileExists(ToolsRoot + '\Arduino\arduino-cli.exe') then
+  if not FileExists(ToolsPath + '\Arduino\arduino-cli.exe') then
   begin
     Log('Tools extract required: missing arduino-cli.exe');
-    Result := True;
+    Exit;
+  end;
+  if not FileExists(Cores + '\{#Esp32Core}\platform.txt') then
+  begin
+    Log('Tools extract required: ESP32 core {#Esp32Core} not installed');
     Exit;
   end;
 
-  // Required libraries
-  SetArrayLength(RequiredLibs, 25);
-  RequiredLibs[0] := 'Adafruit_AHTX0';
-  RequiredLibs[1] := 'Adafruit_BusIO';
-  RequiredLibs[2] := 'Adafruit_GFX_Library';
-  RequiredLibs[3] := 'Adafruit_Sensor';
-  RequiredLibs[4] := 'Adafruit_SSD1306';
-  RequiredLibs[5] := 'Adafruit_TCS34725';
-  RequiredLibs[6] := 'Adafruit_VL53L0X';
-  RequiredLibs[7] := 'ArduinoGraphics';
-  RequiredLibs[8] := 'AsyncTCP';
-  RequiredLibs[9] := 'ESP32Servo';
-  RequiredLibs[10] := 'ESPAsyncWebServer';
-  RequiredLibs[11] := 'ESP8266Audio';
-  RequiredLibs[12] := 'Servo';
-  RequiredLibs[13] := 'avr-stl';
-  RequiredLibs[14] := 'ServoK210';
-  RequiredLibs[15] := 'SimpleList';
-  RequiredLibs[16] := 'Button';
-  RequiredLibs[17] := 'DS18B20';
-  RequiredLibs[18] := 'ESP_Scan';
-  RequiredLibs[19] := 'Led_Control';
-  RequiredLibs[20] := 'Motor';
-  RequiredLibs[21] := 'pgmspace';
-  RequiredLibs[22] := 'PIR';
-  RequiredLibs[23] := 'WS2812B';
-  RequiredLibs[24] := 'Windify';
-
-  for I := 0 to GetArrayLength(RequiredLibs) - 1 do
-  begin
-    if not DirExists(LibrariesRoot + '\' + RequiredLibs[I]) then
-    begin
-      Log(Format('Tools extract required: missing library "%s"', [RequiredLibs[I]]));
-      Result := True;
-      Exit;
-    end;
+  if FindFirst(Cores + '\*', Found) then
+  try
+    repeat
+      if ((Found.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+         (Found.Name <> '.') and (Found.Name <> '..') and
+         (Found.Name <> '{#Esp32Core}') then
+      begin
+        Log('Tools extract required: other ESP32 core present: ' + Found.Name);
+        Exit;
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
   end;
 
-  Log('Tools extract skipped: required libraries already present.');
+  Log('Tools extract skipped: ESP32 core {#Esp32Core} already installed.');
   Result := False;
 end;
 
+// Keep libraries the new archive does not contain (its libraries folder is empty).
+procedure CarryOverLibraries(const OldTools: String);
+var
+  Source, Target: String;
+  Found: TFindRec;
+begin
+  Source := OldTools + '\Arduino\libraries';
+  Target := ToolsPath + '\Arduino\libraries';
+  ForceDirectories(Target);
+  if FindFirst(Source + '\*', Found) then
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') and
+         not DirExists(Target + '\' + Found.Name) then
+        if not RenameFile(Source + '\' + Found.Name, Target + '\' + Found.Name) then
+          Log('Could not keep library ' + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
 // Extract tools archive using 7za.exe
-function ExtractToolsArchive: Boolean;
+function ExtractToolsFiles: Boolean;
 var
   ResultCode: Integer;
   SevenZip: String;
@@ -405,19 +414,102 @@ begin
   end;
 end;
 
+// Replace the installed tools. The old folder is set aside first and put back
+// if extraction fails, so a failed upgrade never leaves the user without tools.
+function ExtractToolsArchive: Boolean;
+var
+  OldTools: String;
+  HadOld: Boolean;
+begin
+  Result := False;
+  OldTools := ToolsPath + '.old';
+  HadOld := DirExists(ToolsPath);
+  if HadOld then
+  begin
+    DelTree(OldTools, True, True, True);
+    if not RenameFile(ToolsPath, OldTools) then
+    begin
+      MsgBox(
+        'The old build tools are in use and cannot be replaced.' + #13#10 +
+        'Close Future Academy Link and any running upload, then run setup again.',
+        mbError, MB_OK);
+      Exit;
+    end;
+  end;
+
+  Result := ExtractToolsFiles;
+  if not HadOld then
+    Exit;
+  if Result then
+  begin
+    CarryOverLibraries(OldTools);
+    if not DelTree(OldTools, True, True, True) then
+      Log('Could not fully remove ' + OldTools);
+  end
+  else
+  begin
+    DelTree(ToolsPath, True, True, True);
+    if not RenameFile(OldTools, ToolsPath) then
+      Log('Could not restore ' + OldTools);
+  end;
+end;
+
+// Stop a running link (any version) so its files can be replaced.
+procedure StopRunningLink;
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\taskkill.exe'),
+    '/F /T /IM FutureAcademy.exe /IM FutureAcademyTray.exe /IM WindyLink.exe /IM "Future Academy Link.exe"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+// Remove program files of an older version, both retired names in this folder
+// and a copy installed in a different folder.
+procedure RemoveOldLink(const PreviousDir: String);
+var
+  NewDir: String;
+begin
+  NewDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  DeleteFile(NewDir + '\FutureAcademyTray.exe');
+  DeleteFile(NewDir + '\WindyLink.exe');
+  DeleteFile(NewDir + '\Future Academy Link.exe');
+
+  if (PreviousDir = '') or (CompareText(PreviousDir, NewDir) = 0) or
+     not FileExists(PreviousDir + '\unins000.exe') then
+    Exit;
+  Log('Removing older version from ' + PreviousDir);
+  DeleteFile(PreviousDir + '\FutureAcademy.exe');
+  DeleteFile(PreviousDir + '\FutureAcademyTray.exe');
+  DeleteFile(PreviousDir + '\WindyLink.exe');
+  DeleteFile(PreviousDir + '\Future Academy Link.exe');
+  DeleteFile(PreviousDir + '\7za.exe');
+  DeleteFile(PreviousDir + '\unins000.exe');
+  DeleteFile(PreviousDir + '\unins000.dat');
+  DelTree(PreviousDir + '\firmwares', True, True, True);
+  { Only succeeds when nothing else is left in the folder. }
+  RemoveDir(PreviousDir);
+end;
+
 // Initialize wizard
 procedure InitializeWizard;
 begin
   // Set default components based on install type
   WizardForm.StatusLabel.Caption := 'Click Next to continue...';
   InitializeToolsPage;
+  { Read now: installing overwrites this value. }
+  if RegQueryStringValue(HKLM, 'Software\Windify\Future Academy', 'InstallPath', PreviousAppDir) then
+    PreviousAppDir := RemoveBackslashUnlessRoot(PreviousAppDir);
 end;
 
 // Handle installation steps
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+    StopRunningLink;
   if CurStep = ssPostInstall then
   begin
+    RemoveOldLink(PreviousAppDir);
     // Step 1: Ensure Visual C++ Redistributable 2015-2022 x64 is present.
     // Required by esptool.exe (VCRUNTIME140.dll, api-ms-win-crt-*.dll).
     if not EnsureVCRedist then

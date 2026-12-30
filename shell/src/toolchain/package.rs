@@ -144,6 +144,34 @@ pub fn validate_toolchain(tools_path: &Path) -> ToolchainValidation {
     ToolchainValidation { missing }
 }
 
+/// Oldest ESP32 Arduino core this build accepts. Keep in step with the archive
+/// named by [`crate::toolchain::download::TOOLS_7Z`] and with `Esp32Core` in
+/// `installer/FutureAcademyLinkWizard.iss`.
+#[cfg(target_os = "macos")]
+pub const MIN_ESP32_CORE: &str = "3.1.3";
+#[cfg(not(target_os = "macos"))]
+pub const MIN_ESP32_CORE: &str = "4.0.0";
+
+/// Version of an installed ESP32 core older than [`MIN_ESP32_CORE`], if any.
+///
+/// An old core beside a new one also counts: extracting a new archive over an
+/// old install leaves both, and the two toolchains must not be mixed.
+pub fn outdated_core(tools_path: &Path) -> Option<String> {
+    outdated_core_than(tools_path, MIN_ESP32_CORE)
+}
+
+fn outdated_core_than(tools_path: &Path, minimum: &str) -> Option<String> {
+    let minimum = semver::Version::parse(minimum).ok()?;
+    let cores = tools_path.join("Arduino/packages/esp32/hardware/esp32");
+    fs::read_dir(cores)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| semver::Version::parse(entry.file_name().to_str()?).ok())
+        .find(|version| *version < minimum)
+        .map(|version| version.to_string())
+}
+
 /// Restore execute bits that the 7z decoder does not preserve on Unix.
 ///
 /// Arduino packages contain executable payloads in many layouts: `bin/`,
@@ -281,6 +309,22 @@ mod tests {
         let root = test_root("Thiết-bị-học-sinh");
         create_minimal_toolchain(&root);
         assert!(validate_toolchain(&root).is_ready());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn detects_old_core_alone_or_beside_a_new_one() {
+        let root = test_root("toolchain-core");
+        assert_eq!(outdated_core_than(&root, "4.0.0"), None);
+        create_minimal_toolchain(&root); // core 3.1.3
+        assert_eq!(outdated_core_than(&root, "3.1.3"), None);
+        assert_eq!(outdated_core_than(&root, "4.0.0"), Some("3.1.3".into()));
+
+        let cores = root.join("Arduino/packages/esp32/hardware/esp32");
+        write_file(&cores.join("4.0.0/platform.txt"));
+        assert_eq!(outdated_core_than(&root, "4.0.0"), Some("3.1.3".into()));
+        fs::remove_dir_all(cores.join("3.1.3")).unwrap();
+        assert_eq!(outdated_core_than(&root, "4.0.0"), None);
         fs::remove_dir_all(root).unwrap();
     }
 

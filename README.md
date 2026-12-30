@@ -47,10 +47,31 @@ Download the latest release for your platform from the [Releases](../../releases
 
 | File | Platform |
 |------|----------|
-| `Future Academy Link.app` | macOS Apple Silicon |
-| `Future Academy Link — Intel.app` | macOS Intel |
-| `Future Academy Link.exe` | Windows x64 |
+| `FutureAcademy-win-{version}-wizard-setup.exe` | Windows x64, install wizard (includes the toolchain) |
+| `FutureAcademy-{version}.exe` | Windows x64, standalone (downloads the toolchain on first launch) |
+| `FutureAcademy-arm64-{version}.zip` | macOS Apple Silicon |
+| `FutureAcademy-intel-{version}.zip` | macOS Intel |
 
+### Toolchain versions
+
+| Platform | Archive ([`Tools`](../../releases/tag/Tools) release) | ESP32 core | Xtensa compiler | esptool |
+|----------|---------|------------|-----------------|---------|
+| Windows | `toolsv2.7z` | 4.0.0 | esp-x32 2512 | 5.3.1 |
+| macOS | `tools-mac.7z` | 3.1.3 | esp-x32 2405 | 4.9.dev3 |
+
+### Upgrading
+
+The first time a new version is opened, it:
+
+1. Stops an older Link that is still running.
+2. On Windows, uninstalls an older copy installed in another folder. Windows asks
+   for administrator permission. This is skipped when a custom tools folder is used.
+3. On Windows, deletes old Link executables beside the new one and old toolchain
+   folders that are no longer used.
+4. Replaces an ESP32 core older than the one listed above. Extra Arduino libraries
+   are kept, and the old toolchain stays in place if the download fails.
+
+User projects are not touched.
 
 ---
 
@@ -167,6 +188,12 @@ Returns `{ devices: [...], raw: "..." }`.
 ---
 
 ## CI / Releases
+
+When a new tools archive ships a different ESP32 core, update `TOOLS_7Z`
+(`shell/src/toolchain/download.rs`), `MIN_ESP32_CORE`
+(`shell/src/toolchain/package.rs`), `Esp32Core`
+(`installer/FutureAcademyLinkWizard.iss`) and the archive name in
+`.github/workflows/` together.
 
 Pushing to `main` or `dev` triggers a build for all 3 platforms. A successful
 `main` build publishes a GitHub release tagged `v{version}` (from

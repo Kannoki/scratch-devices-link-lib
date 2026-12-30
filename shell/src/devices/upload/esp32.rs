@@ -14,7 +14,9 @@ use serde_json::Value;
 
 use crate::ansi;
 use crate::notification::Notification;
-use crate::devices::upload::{configure_killable, kill_tree, SendStd, UploadResult};
+use crate::devices::upload::{
+    configure_killable, esptool_word, is_esptool_v5, kill_tree, last_percent, SendStd, UploadResult,
+};
 
 /// Default flash addresses (bootloader 0x0, partitions 0x8000, firmware 0x10000).
 pub const DEFAULT_BOOTLOADER_ADDR: u64 = 0x0;
@@ -242,6 +244,8 @@ impl Esp32 {
 
     /// Build esptool `write_flash` arguments for an arbitrary chip and part list.
     fn build_args_for(&self, chip: &str, parts: &[FlashPart]) -> Vec<OsString> {
+        let v5 = is_esptool_v5(&self.esptool_path);
+        let word = |word: &str| OsString::from(esptool_word(v5, word));
         let mut args: Vec<OsString> = vec![
             "--chip".into(),
             chip.into(),
@@ -252,10 +256,10 @@ impl Esp32 {
                 .to_string()
                 .into(),
             "--before".into(),
-            self.cfg_str("before", "default_reset").into(),
+            word(&self.cfg_str("before", "default_reset")),
             "--after".into(),
-            self.cfg_str("after", "hard_reset").into(),
-            "write_flash".into(),
+            word(&self.cfg_str("after", "hard_reset")),
+            word("write_flash"),
         ];
         if self
             .config
@@ -265,11 +269,11 @@ impl Esp32 {
         {
             args.push("--erase-all".into());
         }
-        args.push("--flash_mode".into());
+        args.push(word("--flash_mode"));
         args.push(self.cfg_str("flashMode", "dio").into());
-        args.push("--flash_freq".into());
+        args.push(word("--flash_freq"));
         args.push(self.cfg_str("flashFreq", "80m").into());
-        args.push("--flash_size".into());
+        args.push(word("--flash_size"));
         args.push(self.cfg_str("flashSize", "keep").into());
 
         for part in parts {
@@ -280,15 +284,8 @@ impl Esp32 {
     }
 
     fn flash_progress_from_text(text: &str) -> Option<f64> {
-        // Match: Writing at 0x.. ( NN %)
-        let lower = text;
-        let idx = lower.find("Writing at 0x")?;
-        let after = &lower[idx..];
-        let paren = after.find('(')?;
-        let close = after[paren..].find('%')?;
-        let frag = &after[paren + 1..paren + close];
-        let n: i64 = frag.trim().parse().ok()?;
-        Some((n as f64 / 100.0).clamp(0.0, 1.0))
+        let (_, after) = text.split_once("Writing at 0x")?;
+        last_percent(after)
     }
 
     fn paint(text: &str) -> String {
@@ -453,7 +450,9 @@ impl Esp32 {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 raw_output.push_str(&line);
                 raw_output.push('\n');
-                let prog = Self::flash_progress_from_text(&line);
+                // esptool v5 starts every progress line with a carriage return.
+                let line = line.trim_start_matches('\r');
+                let prog = Self::flash_progress_from_text(line);
                 if let Some(p) = prog {
                     notif.set_fraction(p);
                     if p >= 0.99 {
@@ -474,7 +473,7 @@ impl Esp32 {
                         notif.set_message(&format!("Flashing {}", label));
                     }
                 }
-                sendstd(&format!("{}\n", Self::paint(&line)), prog);
+                sendstd(&format!("{}\n", Self::paint(line)), prog);
             }
         }
         if let Some(err) = stderr {

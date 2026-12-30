@@ -20,7 +20,7 @@ use crate::notification;
 #[cfg(target_os = "macos")]
 pub const TOOLS_7Z: &str = "tools-mac.7z";
 #[cfg(not(target_os = "macos"))]
-pub const TOOLS_7Z: &str = "tools.7z";
+pub const TOOLS_7Z: &str = "toolsv2.7z";
 
 pub const ASSET_BASE: &str =
     "https://github.com/Kannoki/scratch-devices-link-lib/releases/download/Tools/";
@@ -70,11 +70,18 @@ pub fn ensure_tools(tools_path: &Path, progress: ProgressFn) -> ToolsStatus {
     }
 
     let current = package::validate_toolchain(tools_path);
-    if current.is_ready() {
+    let outdated = package::outdated_core(tools_path);
+    if current.is_ready() && outdated.is_none() {
         progress(100);
         return ToolsStatus::Present;
     }
-    if tools_path.exists() {
+    if let Some(version) = &outdated {
+        tracing::info!(
+            "[tools] ESP32 core {version} is older than {}, upgrading",
+            package::MIN_ESP32_CORE
+        );
+    }
+    if tools_path.exists() && !current.is_ready() {
         tracing::warn!(
             "[tools] existing package is incomplete: {}",
             current.missing.join("; ")
@@ -93,7 +100,9 @@ pub fn ensure_tools(tools_path: &Path, progress: ProgressFn) -> ToolsStatus {
     if let Err(error) = package::repair_executable_permissions(tools_path) {
         tracing::warn!("[tools] post-lock permission repair failed: {error}");
     }
-    if package::validate_toolchain(tools_path).is_ready() {
+    if package::outdated_core(tools_path).is_none()
+        && package::validate_toolchain(tools_path).is_ready()
+    {
         tracing::info!("[tools] another process completed toolchain installation");
         progress(100);
         return ToolsStatus::Present;
@@ -106,6 +115,12 @@ pub fn ensure_tools(tools_path: &Path, progress: ProgressFn) -> ToolsStatus {
     );
     match download_extract_and_install(tools_path, progress) {
         Ok(()) => ToolsStatus::Downloaded,
+        // Offline or blocked upgrade: a complete old package still works, so
+        // keep it and try again on the next launch.
+        Err(error) if package::validate_toolchain(tools_path).is_ready() => {
+            tracing::warn!("[tools] upgrade failed, keeping the installed package: {error}");
+            ToolsStatus::Present
+        }
         Err(error) => ToolsStatus::Failed(format!("tool package installation failed: {error}")),
     }
 }
@@ -180,7 +195,9 @@ fn cleanup_interrupted_install_stages(parent: &Path, active_archive: &Path) {
         let Some(name) = entry.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if name.starts_with(".windy-tools-") && name.ends_with(".7z.partial") {
+        if (name.starts_with(".windy-tools-") || name.starts_with(".windy-download-"))
+            && name.ends_with(".7z.partial")
+        {
             if let Err(error) = fs::remove_file(&path) {
                 tracing::warn!(
                     "[tools] could not remove legacy partial download {}: {error}",
@@ -466,6 +483,7 @@ fn replace_atomically(prepared: &Path, destination: &Path) -> Result<(), String>
     }
 
     if had_previous {
+        carry_over_libraries(&backup, destination);
         if let Err(error) = fs::remove_dir_all(&backup) {
             tracing::warn!(
                 "[tools] could not remove previous package {}: {error}",
@@ -474,6 +492,30 @@ fn replace_atomically(prepared: &Path, destination: &Path) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// Move libraries the new package does not ship out of the old one. The Windows
+/// archive has an empty `libraries` folder, so dropping them would lose any the
+/// user or an earlier installer added.
+fn carry_over_libraries(old: &Path, new: &Path) {
+    let source = old.join("Arduino").join("libraries");
+    let target = new.join("Arduino").join("libraries");
+    let Ok(entries) = fs::read_dir(&source) else {
+        return;
+    };
+    let _ = fs::create_dir_all(&target);
+    for entry in entries.flatten() {
+        let destination = target.join(entry.file_name());
+        if destination.exists() {
+            continue;
+        }
+        if let Err(error) = fs::rename(entry.path(), &destination) {
+            tracing::warn!(
+                "[tools] could not keep library {}: {error}",
+                entry.path().display()
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -511,10 +553,25 @@ mod tests {
         fs::create_dir_all(&prepared).unwrap();
         fs::write(destination.join("version"), b"old").unwrap();
         fs::write(prepared.join("version"), b"new").unwrap();
+        for (package, library) in [
+            (&destination, "Windify"),
+            (&destination, "Servo"),
+            (&prepared, "Servo"),
+        ] {
+            let dir = package.join("Arduino/libraries").join(library);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("from"), package.to_str().unwrap()).unwrap();
+        }
 
         replace_atomically(&prepared, &destination).unwrap();
         assert_eq!(fs::read(destination.join("version")).unwrap(), b"new");
         assert!(!prepared.exists());
+        let libraries = destination.join("Arduino/libraries");
+        assert!(libraries.join("Windify/from").exists());
+        assert_eq!(
+            fs::read_to_string(libraries.join("Servo/from")).unwrap(),
+            prepared.to_str().unwrap()
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

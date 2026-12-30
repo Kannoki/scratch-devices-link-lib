@@ -151,14 +151,14 @@ async fn is_same_server(host: &str, port: u16) -> bool {
 }
 
 /// Kill the stale server instance listening on the given port.
-fn kill_stale_instances(port: u16) {
+pub(crate) fn kill_stale_instances(port: u16) {
     let own_pid = std::process::id();
 
     #[cfg(unix)]
     {
         // Kill whatever is listening on the port (old server instance).
         if let Ok(o) = std::process::Command::new("lsof")
-            .args(["-ti", &format!("tcp:{}", port)])
+            .args(["-ti", &format!("tcp:{}", port), "-sTCP:LISTEN"])
             .output()
         {
             for s in String::from_utf8_lossy(&o.stdout).split_whitespace() {

@@ -12,7 +12,7 @@ use std::time::Duration;
 use super::Arduino;
 use crate::ansi;
 use crate::notification::Notification;
-use crate::devices::upload::{configure_killable, SendStd};
+use crate::devices::upload::{configure_killable, last_percent, SendStd};
 
 impl Arduino {
     /// Spawn arduino-cli, stream stdout/stderr through sendstd with progress and
@@ -248,30 +248,7 @@ impl Arduino {
     }
 
     pub(super) fn flash_progress_from_text(text: &str) -> Option<f64> {
-        // last NN% token
-        let mut last: Option<i64> = None;
-        let bytes = text.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                // walk back over optional whitespace then digits
-                let mut j = i;
-                while j > 0 && (bytes[j - 1] == b' ') {
-                    j -= 1;
-                }
-                let mut k = j;
-                while k > 0 && bytes[k - 1].is_ascii_digit() {
-                    k -= 1;
-                }
-                if k < j {
-                    if let Ok(n) = text[k..j].parse::<i64>() {
-                        last = Some(n);
-                    }
-                }
-            }
-            i += 1;
-        }
-        last.map(|n| (n as f64 / 100.0).clamp(0.0, 1.0))
+        last_percent(text)
     }
 
     pub(super) fn append_log(buf: &mut String, chunk: &str) {
